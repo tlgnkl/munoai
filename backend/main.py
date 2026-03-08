@@ -1,0 +1,196 @@
+import asyncio
+import logging
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import get_settings
+from backend.middleware.auth import get_current_user
+from backend.models import (
+    GenerateRequest,
+    GenerationResult,
+    HealthResponse,
+    HistoryItem,
+    JobResponse,
+    JobStatus,
+)
+from backend.services import job_manager
+from backend.services.enhancer import enhance_prompt
+from backend.services.evaluator import evaluate_variations
+from backend.services.replicate_service import generate_variations
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="MunoAI — AI Music Generation", version="1.0.0")
+
+_settings = get_settings()
+_cors_origins = [o.strip() for o in _settings.cors_origins.split(",")] if _settings.cors_origins else ["*"]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Keep references to background tasks so they aren't garbage-collected
+_background_tasks: set[asyncio.Task] = set()
+
+
+# ── Startup ──────────────────────────────────────────────────────────
+
+@app.on_event("startup")
+async def startup_cleanup_task():
+    async def cleanup_loop():
+        while True:
+            await asyncio.sleep(600)  # every 10 minutes
+            removed = job_manager.cleanup_old_jobs()
+            if removed:
+                logger.info("Cleaned up %d old jobs", removed)
+    task = asyncio.create_task(cleanup_loop())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+# ── Pipeline ─────────────────────────────────────────────────────────
+
+async def run_pipeline(job_id: str) -> None:
+    """Generation pipeline: optionally enhance → generate → optionally evaluate."""
+    try:
+        job = job_manager.get_raw_job(job_id)
+        if not job:
+            logger.error("Job %s not found in store", job_id)
+            return
+
+        num_variations = job.get("num_variations", 1)
+        model_quality = job.get("model_quality", "large")
+        do_enhance = job.get("enhance_prompt", True)
+
+        # Step 1: Enhance prompt (skippable)
+        if do_enhance:
+            job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+            enhanced = await enhance_prompt(
+                user_prompt=job["prompt"],
+                genre=job["genre"],
+                mood=job["mood"],
+                duration=job["duration"],
+            )
+            job_manager.update_job(job_id, enhanced_prompt=enhanced)
+        else:
+            enhanced = job["prompt"]
+
+        # Step 2: Generate
+        job_manager.update_job(job_id, status=JobStatus.GENERATING)
+        variations = await generate_variations(
+            prompt=enhanced,
+            duration=job["duration"],
+            num_variations=num_variations,
+            model_quality=model_quality,
+        )
+
+        if not variations:
+            raise RuntimeError("All music generation attempts failed")
+
+        # Step 3: Evaluate
+        job_manager.update_job(job_id, status=JobStatus.EVALUATING)
+        scored = await evaluate_variations(
+            original_prompt=job["prompt"],
+            enhanced_prompt=enhanced,
+            variations=variations,
+        )
+
+        # Build result
+        best = scored[0]
+        alternatives = scored[1:] if len(scored) > 1 else []
+        result = GenerationResult(best=best, alternatives=alternatives)
+
+        job_manager.update_job(
+            job_id,
+            status=JobStatus.COMPLETE,
+            result=result,
+            completed_at=datetime.now(timezone.utc),
+        )
+        logger.info("Job %s completed successfully", job_id)
+
+    except Exception as e:
+        logger.error("Job %s failed: %s", job_id, e)
+        job_manager.update_job(
+            job_id,
+            status=JobStatus.FAILED,
+            error=str(e),
+            completed_at=datetime.now(timezone.utc),
+        )
+
+
+def _launch_pipeline(job_id: str) -> None:
+    """Launch pipeline as background task with proper reference tracking."""
+    task = asyncio.create_task(run_pipeline(job_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+# ── API Routes ───────────────────────────────────────────────────────
+
+@app.get("/api/health", response_model=HealthResponse)
+async def health():
+    settings = get_settings()
+    return HealthResponse(
+        status="ok",
+        services={
+            "replicate": bool(settings.replicate_api_token),
+            "openrouter": bool(settings.openrouter_api_key),
+            "clerk": bool(settings.clerk_secret_key),
+        },
+    )
+
+
+@app.post("/api/generate", response_model=JobResponse)
+async def generate(
+    req: GenerateRequest,
+    user_id: str = Depends(get_current_user),
+):
+    job_id = job_manager.create_job(
+        prompt=req.prompt,
+        duration=req.duration,
+        genre=req.genre,
+        mood=req.mood,
+        user_id=user_id,
+        num_variations=req.num_variations,
+        model_quality=req.model_quality,
+        enhance_prompt=req.enhance_prompt,
+    )
+    _launch_pipeline(job_id)
+    return job_manager.get_job(job_id)
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobResponse)
+async def get_job(
+    job_id: str,
+    user_id: str = Depends(get_current_user),
+):
+    if not job_manager.job_belongs_to_user(job_id, user_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job_manager.get_job(job_id)
+
+
+@app.get("/api/history", response_model=list[HistoryItem])
+async def get_history(
+    user_id: str = Depends(get_current_user),
+):
+    return job_manager.get_user_jobs(user_id)
+
+
+# ── Clerk publishable key endpoint (for frontend) ───────────────────
+
+@app.get("/api/config")
+async def get_config():
+    settings = get_settings()
+    return {"clerk_publishable_key": settings.clerk_publishable_key}
+
+
+# ── Static Files (MUST be last) ─────────────────────────────────────
+
+app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")

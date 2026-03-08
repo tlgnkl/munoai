@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MunoAI — AI Music Generation</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <!-- Ambient aurora background -->
+    <div id="bg-ambient"></div>
+
+    <!-- Toast container -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Skeleton shown while Clerk loads -->
+    <div id="loading-skeleton" class="container">
+        <header>
+            <div class="logo-container">
+                <svg class="logo-svg" width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <linearGradient id="logoGrad1" x1="0" y1="0" x2="48" y2="48">
+                            <stop offset="0%" stop-color="#7c3aed"/>
+                            <stop offset="50%" stop-color="#6366f1"/>
+                            <stop offset="100%" stop-color="#2563eb"/>
+                        </linearGradient>
+                    </defs>
+                    <!-- Waveform bars -->
+                    <rect x="4" y="20" width="5" height="8" rx="2.5" fill="url(#logoGrad1)">
+                        <animate attributeName="height" values="8;24;8" dur="1.2s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="20;12;20" dur="1.2s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="12" y="14" width="5" height="20" rx="2.5" fill="url(#logoGrad1)">
+                        <animate attributeName="height" values="20;10;20" dur="1s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="14;19;14" dur="1s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="20" y="8" width="5" height="32" rx="2.5" fill="url(#logoGrad1)">
+                        <animate attributeName="height" values="32;16;32" dur="1.4s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="8;16;8" dur="1.4s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="28" y="12" width="5" height="24" rx="2.5" fill="url(#logoGrad1)">
+                        <animate attributeName="height" values="24;8;24" dur="0.9s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="12;20;12" dur="0.9s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="36" y="18" width="5" height="12" rx="2.5" fill="url(#logoGrad1)">
+                        <animate attributeName="height" values="12;28;12" dur="1.1s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="18;10;18" dur="1.1s" repeatCount="indefinite"/>
+                    </rect>
+                    <!-- AI spark dots -->
+                    <circle cx="44" cy="10" r="2" fill="#06b6d4" opacity="0.8">
+                        <animate attributeName="opacity" values="0.8;0.2;0.8" dur="2s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="46" cy="18" r="1.5" fill="#7c3aed" opacity="0.6">
+                        <animate attributeName="opacity" values="0.6;0.1;0.6" dur="2.5s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="42" cy="6" r="1" fill="#2563eb" opacity="0.7">
+                        <animate attributeName="opacity" values="0.7;0.15;0.7" dur="1.8s" repeatCount="indefinite"/>
+                    </circle>
+                </svg>
+                <h1>MunoAI</h1>
+            </div>
+            <p class="subtitle">AI-Powered Music Generation</p>
+            <div style="margin-top: 1rem;">
+                <div class="skeleton" style="width: 120px; height: 40px; margin: 0 auto;"></div>
+            </div>
+        </header>
+    </div>
+
+    <div id="main-container" class="container" style="display: none;">
+        <header>
+            <div class="logo-container">
+                <svg class="logo-svg" width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <linearGradient id="logoGrad2" x1="0" y1="0" x2="48" y2="48">
+                            <stop offset="0%" stop-color="#7c3aed"/>
+                            <stop offset="50%" stop-color="#6366f1"/>
+                            <stop offset="100%" stop-color="#2563eb"/>
+                        </linearGradient>
+                    </defs>
+                    <rect x="4" y="20" width="5" height="8" rx="2.5" fill="url(#logoGrad2)">
+                        <animate attributeName="height" values="8;24;8" dur="1.2s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="20;12;20" dur="1.2s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="12" y="14" width="5" height="20" rx="2.5" fill="url(#logoGrad2)">
+                        <animate attributeName="height" values="20;10;20" dur="1s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="14;19;14" dur="1s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="20" y="8" width="5" height="32" rx="2.5" fill="url(#logoGrad2)">
+                        <animate attributeName="height" values="32;16;32" dur="1.4s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="8;16;8" dur="1.4s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="28" y="12" width="5" height="24" rx="2.5" fill="url(#logoGrad2)">
+                        <animate attributeName="height" values="24;8;24" dur="0.9s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="12;20;12" dur="0.9s" repeatCount="indefinite"/>
+                    </rect>
+                    <rect x="36" y="18" width="5" height="12" rx="2.5" fill="url(#logoGrad2)">
+                        <animate attributeName="height" values="12;28;12" dur="1.1s" repeatCount="indefinite"/>
+                        <animate attributeName="y" values="18;10;18" dur="1.1s" repeatCount="indefinite"/>
+                    </rect>
+                    <circle cx="44" cy="10" r="2" fill="#06b6d4" opacity="0.8">
+                        <animate attributeName="opacity" values="0.8;0.2;0.8" dur="2s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="46" cy="18" r="1.5" fill="#7c3aed" opacity="0.6">
+                        <animate attributeName="opacity" values="0.6;0.1;0.6" dur="2.5s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="42" cy="6" r="1" fill="#2563eb" opacity="0.7">
+                        <animate attributeName="opacity" values="0.7;0.15;0.7" dur="1.8s" repeatCount="indefinite"/>
+                    </circle>
+                </svg>
+                <h1>MunoAI</h1>
+            </div>
+            <p class="subtitle">AI-Powered Music Generation</p>
+            <div id="auth-area">
+                <div id="sign-in"></div>
+                <div id="user-info" style="display:none;">
+                    <span id="user-name"></span>
+                    <button id="sign-out-btn" onclick="handleSignOut()">Sign Out</button>
+                </div>
+            </div>
+        </header>
+
+        <main id="app" style="display:none;">
+            <!-- Generation Form -->
+            <section class="card">
+                <h2>Generate Music</h2>
+                <form id="generate-form" onsubmit="submitGeneration(event)">
+                    <div class="form-group">
+                        <label for="prompt">Describe the music you want</label>
+                        <textarea id="prompt" rows="3" maxlength="1000" placeholder="A dreamy lo-fi track with warm vinyl crackle, soft Rhodes piano, and gentle rain ambience — perfect for late-night studying" required></textarea>
+                        <div id="char-counter" class="char-counter">0/1000</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="genre">Genre</label>
+                            <select id="genre">
+                                <option value="">Any</option>
+                                <option value="jazz">Jazz</option>
+                                <option value="lo-fi">Lo-Fi</option>
+                                <option value="classical">Classical</option>
+                                <option value="electronic">Electronic</option>
+                                <option value="ambient">Ambient</option>
+                                <option value="rock">Rock</option>
+                                <option value="hip-hop">Hip-Hop</option>
+                                <option value="pop">Pop</option>
+                                <option value="folk">Folk</option>
+                                <option value="cinematic">Cinematic</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="mood">Mood</label>
+                            <select id="mood">
+                                <option value="">Any</option>
+                                <option value="happy">Happy</option>
+                                <option value="sad">Sad</option>
+                                <option value="relaxing">Relaxing</option>
+                                <option value="energetic">Energetic</option>
+                                <option value="dark">Dark</option>
+                                <option value="uplifting">Uplifting</option>
+                                <option value="mysterious">Mysterious</option>
+                                <option value="romantic">Romantic</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="duration">Duration</label>
+                            <select id="duration">
+                                <option value="5">5 sec</option>
+                                <option value="8">8 sec</option>
+                                <option value="10" selected>10 sec</option>
+                                <option value="15">15 sec</option>
+                                <option value="20">20 sec</option>
+                                <option value="30">30 sec</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Advanced options accordion -->
+                    <button type="button" id="advanced-toggle" class="advanced-toggle" onclick="toggleAdvanced()">
+                        <span class="chevron">&#9654;</span> Advanced Options
+                    </button>
+                    <div id="advanced-content" class="advanced-content">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="variations">Variations</label>
+                                <select id="variations" onchange="updateCostEstimate()">
+                                    <option value="1" selected>1 (cheapest)</option>
+                                    <option value="2">2</option>
+                                    <option value="3">3 (best quality)</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="quality">Model Quality</label>
+                                <select id="quality" onchange="updateCostEstimate()">
+                                    <option value="medium">Medium (faster)</option>
+                                    <option value="large" selected>Large (best)</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="enhance">Enhance Prompt</label>
+                                <select id="enhance">
+                                    <option value="true" selected>Yes (recommended)</option>
+                                    <option value="false">No (use raw prompt)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="cost-estimate" class="cost-estimate"></div>
+                    <button type="submit" id="submit-btn">
+                        <span class="btn-text">Generate Music</span>
+                    </button>
+                </form>
+            </section>
+
+            <!-- Status / Result -->
+            <section id="status-section" class="card" style="display:none;">
+                <h2>Generation Status</h2>
+
+                <!-- Progress Steps -->
+                <div id="progress-steps" class="progress-steps">
+                    <div class="progress-step" data-step="enhance">
+                        <div class="step-icon">1</div>
+                        <span class="step-label">Enhance</span>
+                    </div>
+                    <div class="progress-step" data-step="generate">
+                        <div class="step-icon">2</div>
+                        <span class="step-label">Generate</span>
+                    </div>
+                    <div class="progress-step" data-step="evaluate">
+                        <div class="step-icon">3</div>
+                        <span class="step-label">Evaluate</span>
+                    </div>
+                    <div class="progress-step" data-step="done">
+                        <div class="step-icon">4</div>
+                        <span class="step-label">Done</span>
+                    </div>
+                </div>
+
+                <!-- Generation Visualizer -->
+                <div id="generation-visualizer" class="generation-visualizer" style="display:none">
+                    <div class="equalizer-bars"></div>
+                </div>
+
+                <div id="status-display">
+                    <div class="status-indicator">
+                        <div class="spinner" id="spinner"></div>
+                        <span id="status-text">Starting...</span>
+                    </div>
+                    <div id="enhanced-prompt-area" style="display:none;">
+                        <h3>Enhanced Prompt</h3>
+                        <div class="enhanced-prompt-container">
+                            <p id="enhanced-prompt-text" class="enhanced-prompt"></p>
+                            <button type="button" class="copy-btn" onclick="copyEnhancedPrompt()">Copy</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Result Area -->
+                <div id="result-area" style="display:none;">
+                    <h3>Best Result <span id="best-score"></span></h3>
+                    <p id="best-reasoning" class="reasoning"></p>
+                    <!-- Custom Audio Player -->
+                    <div id="main-player" class="custom-player">
+                        <canvas id="audio-visualizer" class="audio-canvas"></canvas>
+                        <div class="player-controls">
+                            <button type="button" id="play-btn" class="play-btn" aria-label="Play">
+                                <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor">
+                                    <path d="M4 2.5v13l11-6.5z"/>
+                                </svg>
+                            </button>
+                            <div class="progress-track" id="player-progress-track">
+                                <div class="progress-fill" id="player-progress-fill"></div>
+                            </div>
+                            <span class="player-time" id="player-time">0:00 / 0:00</span>
+                        </div>
+                    </div>
+                    <audio id="best-audio" preload="metadata"></audio>
+                    <div class="action-row">
+                        <button type="button" class="action-btn" id="download-best-btn" onclick="downloadBestAudio()">Download MP3</button>
+                        <button type="button" class="action-btn" id="regenerate-btn" onclick="regenerateWithSameParams()">Generate Again</button>
+                    </div>
+
+                    <div id="alternatives-area" style="display:none;">
+                        <h3>Alternative Variations</h3>
+                        <div id="alternatives-list"></div>
+                    </div>
+                </div>
+
+                <!-- Error Area -->
+                <div id="error-area" style="display:none;">
+                    <p id="error-text" class="error-text"></p>
+                </div>
+            </section>
+
+            <!-- History -->
+            <section class="card">
+                <h2>History</h2>
+                <div id="history-list">
+                    <div class="empty-state">
+                        <p>No generations yet. Try one of these:</p>
+                        <div class="suggestion-chips">
+                            <button type="button" class="suggestion-chip" onclick="useSuggestion(this)">Relaxing lo-fi with vinyl crackle</button>
+                            <button type="button" class="suggestion-chip" onclick="useSuggestion(this)">Epic cinematic orchestral</button>
+                            <button type="button" class="suggestion-chip" onclick="useSuggestion(this)">Smooth jazz piano trio</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>

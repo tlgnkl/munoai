@@ -1,0 +1,108 @@
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from backend.models import (
+    GenerationResult,
+    HistoryItem,
+    JobResponse,
+    JobStatus,
+)
+
+
+_jobs: dict[str, dict] = {}
+
+
+def create_job(
+    prompt: str,
+    duration: int,
+    genre: Optional[str],
+    mood: Optional[str],
+    user_id: str,
+    num_variations: int = 1,
+    model_quality: str = "large",
+    enhance_prompt: bool = True,
+) -> str:
+    job_id = uuid.uuid4().hex[:12]
+    _jobs[job_id] = {
+        "job_id": job_id,
+        "user_id": user_id,
+        "prompt": prompt,
+        "duration": duration,
+        "genre": genre,
+        "mood": mood,
+        "num_variations": num_variations,
+        "model_quality": model_quality,
+        "enhance_prompt": enhance_prompt,
+        "status": JobStatus.PENDING,
+        "enhanced_prompt": None,
+        "result": None,
+        "error": None,
+        "created_at": datetime.now(timezone.utc),
+        "completed_at": None,
+    }
+    return job_id
+
+
+def get_job(job_id: str) -> Optional[JobResponse]:
+    job = _jobs.get(job_id)
+    if not job:
+        return None
+    return JobResponse(
+        job_id=job["job_id"],
+        status=job["status"],
+        prompt=job["prompt"],
+        enhanced_prompt=job["enhanced_prompt"],
+        result=job["result"],
+        error=job["error"],
+        created_at=job["created_at"],
+        completed_at=job["completed_at"],
+    )
+
+
+def get_raw_job(job_id: str) -> Optional[dict]:
+    return _jobs.get(job_id)
+
+
+def job_belongs_to_user(job_id: str, user_id: str) -> bool:
+    job = _jobs.get(job_id)
+    return job is not None and job["user_id"] == user_id
+
+
+def update_job(job_id: str, **kwargs) -> None:
+    if job_id in _jobs:
+        _jobs[job_id].update(kwargs)
+
+
+def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
+    now = datetime.now(timezone.utc)
+    expired = []
+    for jid, job in _jobs.items():
+        age = (now - job["created_at"]).total_seconds()
+        if age > max_age_seconds and job["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
+            expired.append(jid)
+        elif age > 600 and job["status"] not in (JobStatus.COMPLETE, JobStatus.FAILED):
+            expired.append(jid)  # stuck job
+    for jid in expired:
+        del _jobs[jid]
+    return len(expired)
+
+
+def get_user_jobs(user_id: str) -> list[HistoryItem]:
+    items = []
+    for job in _jobs.values():
+        if job["user_id"] == user_id:
+            result_url = None
+            if job["result"] and isinstance(job["result"], GenerationResult):
+                result_url = job["result"].best.url
+            items.append(
+                HistoryItem(
+                    job_id=job["job_id"],
+                    prompt=job["prompt"],
+                    status=job["status"],
+                    result_url=result_url,
+                    created_at=job["created_at"],
+                )
+            )
+    items.sort(key=lambda x: x.created_at, reverse=True)
+    return items

@@ -1,0 +1,78 @@
+from datetime import datetime
+from enum import Enum
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+
+GENRES = Literal[
+    "jazz", "lo-fi", "classical", "electronic", "ambient",
+    "rock", "hip-hop", "pop", "folk", "cinematic",
+]
+MOODS = Literal[
+    "happy", "sad", "relaxing", "energetic",
+    "dark", "uplifting", "mysterious", "romantic",
+]
+
+
+class JobStatus(str, Enum):
+    PENDING = "pending"
+    ENHANCING_PROMPT = "enhancing_prompt"
+    GENERATING = "generating"
+    EVALUATING = "evaluating"
+    COMPLETE = "complete"
+    FAILED = "failed"
+
+
+MODEL_QUALITY = Literal["large", "medium"]
+
+
+class GenerateRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    duration: int = Field(default=10, ge=5, le=30)
+    genre: Optional[GENRES] = None
+    mood: Optional[MOODS] = None
+    num_variations: int = Field(default=1, ge=1, le=3)
+    model_quality: MODEL_QUALITY = "large"
+    enhance_prompt: bool = True
+
+    @field_validator("genre", "mood", mode="before")
+    @classmethod
+    def empty_str_to_none(cls, v: str | None) -> str | None:
+        return v or None
+
+
+class GenerationVariant(BaseModel):
+    url: str
+    score: float = 0.0
+    reasoning: str = ""
+    params: dict = {}
+
+
+class GenerationResult(BaseModel):
+    best: GenerationVariant
+    alternatives: list[GenerationVariant] = []
+
+
+class JobResponse(BaseModel):
+    job_id: str
+    status: JobStatus
+    prompt: str
+    enhanced_prompt: Optional[str] = None
+    result: Optional[GenerationResult] = None
+    error: Optional[str] = None
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+
+
+class HistoryItem(BaseModel):
+    job_id: str
+    prompt: str
+    status: JobStatus
+    result_url: Optional[str] = None
+    created_at: datetime
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    services: dict = {}
