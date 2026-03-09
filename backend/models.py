@@ -75,6 +75,12 @@ class JobResponse(BaseModel):
     completed_at: Optional[datetime] = None
 
 
+class HistoryAlternative(BaseModel):
+    url: str
+    score: float = 0.0
+    reasoning: str = ""
+
+
 class HistoryItem(BaseModel):
     job_id: str
     prompt: str
@@ -86,6 +92,10 @@ class HistoryItem(BaseModel):
     duration: Optional[int] = None
     genre: Optional[str] = None
     mood: Optional[str] = None
+    enhanced_prompt: Optional[str] = None
+    reasoning: Optional[str] = None
+    alternatives: list[HistoryAlternative] = []
+    error: Optional[str] = None
 
 
 class HealthResponse(BaseModel):

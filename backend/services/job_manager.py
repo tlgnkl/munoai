@@ -6,6 +6,7 @@ from typing import Optional
 from backend.db import get_user_history, save_job
 from backend.models import (
     GenerationResult,
+    HistoryAlternative,
     HistoryItem,
     JobResponse,
     JobStatus,
@@ -146,9 +147,17 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
         if job["user_id"] == user_id:
             result_url = None
             score = None
-            if job["result"] and isinstance(job["result"], GenerationResult):
-                result_url = job["result"].best.url
-                score = job["result"].best.score
+            reasoning = None
+            alternatives = []
+            result = job["result"]
+            if result and isinstance(result, GenerationResult):
+                result_url = result.best.url
+                score = result.best.score
+                reasoning = result.best.reasoning
+                alternatives = [
+                    HistoryAlternative(url=alt.url, score=alt.score, reasoning=alt.reasoning)
+                    for alt in result.alternatives
+                ]
             memory_items[job["job_id"]] = HistoryItem(
                 job_id=job["job_id"],
                 prompt=job["prompt"],
@@ -160,6 +169,10 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 duration=job.get("duration"),
                 genre=job.get("genre"),
                 mood=job.get("mood"),
+                enhanced_prompt=job.get("enhanced_prompt"),
+                reasoning=reasoning,
+                alternatives=alternatives,
+                error=job.get("error"),
             )
 
     # Persisted history from SQLite
@@ -177,6 +190,13 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 duration=row.get("duration"),
                 genre=row.get("genre"),
                 mood=row.get("mood"),
+                enhanced_prompt=row.get("enhanced_prompt"),
+                reasoning=row.get("reasoning"),
+                alternatives=[
+                    HistoryAlternative(**alt)
+                    for alt in (row.get("alternatives") or [])
+                ],
+                error=row.get("error"),
             )
 
     items = list(memory_items.values())

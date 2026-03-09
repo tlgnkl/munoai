@@ -87,6 +87,10 @@
                         </div>
                     </div>
 
+                    <div id="vocals-duration-hint" class="vocals-hint" style="display:none">
+                        Track length is determined by lyrics length, not by duration setting
+                    </div>
+
                     <div id="lyrics-group" class="option-group" style="display:none">
                         <span class="option-label">Lyrics <span class="option-hint">(optional — AI writes them if empty)</span></span>
                         <div class="lyrics-card">
@@ -223,24 +227,7 @@
                     <p id="enhanced-prompt-text" class="enhanced-text"></p>
                 </div>
 
-                <div id="main-player" class="player-card" role="region" aria-label="Audio player">
-                    <canvas id="audio-visualizer" class="audio-canvas" aria-hidden="true"></canvas>
-                    <div class="player-controls">
-                        <button type="button" id="play-btn" class="play-btn" aria-label="Play">
-                            <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>
-                        </button>
-                        <div class="progress-track" id="player-progress-track" role="slider" aria-label="Playback position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                            <div class="progress-fill" id="player-progress-fill"></div>
-                        </div>
-                        <span class="player-time" id="player-time">0:00 / 0:00</span>
-                    </div>
-                </div>
-                <audio id="best-audio" preload="metadata"></audio>
-
-                <div id="alternatives-area" style="display:none">
-                    <div class="alt-tabs" id="alt-tabs"></div>
-                    <div class="alt-content" id="alt-content"></div>
-                </div>
+                <div id="variations-area" class="variations-list"></div>
 
                 <div class="result-actions">
                     <button type="button" class="btn-primary" id="download-best-btn">

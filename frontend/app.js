@@ -209,25 +209,24 @@ function initSegmentGroup(groupId) {
 }
 
 function onModeChange(mode) {
+    const isVocals = mode === 'vocals';
     const lyricsGroup = document.getElementById('lyrics-group');
-    if (lyricsGroup) {
-        lyricsGroup.style.display = mode === 'vocals' ? 'block' : 'none';
-    }
+    if (lyricsGroup) lyricsGroup.style.display = isVocals ? 'block' : 'none';
+
+    const vocalsHint = document.getElementById('vocals-duration-hint');
+    if (vocalsHint) vocalsHint.style.display = isVocals ? 'block' : 'none';
+
     // Hide duration for vocals (MiniMax determines length from lyrics)
     const durationGroup = document.getElementById('duration-segments')?.closest('.option-group');
-    if (durationGroup) {
-        durationGroup.style.display = mode === 'vocals' ? 'none' : 'block';
-    }
+    if (durationGroup) durationGroup.style.display = isVocals ? 'none' : 'block';
+
     // Hide variations for vocals (always 1)
     const variationsField = document.getElementById('variations')?.closest('.field');
-    if (variationsField) {
-        variationsField.style.display = mode === 'vocals' ? 'none' : 'block';
-    }
+    if (variationsField) variationsField.style.display = isVocals ? 'none' : 'block';
+
     // Hide quality for vocals (different model)
     const qualityField = document.getElementById('quality')?.closest('.field');
-    if (qualityField) {
-        qualityField.style.display = mode === 'vocals' ? 'none' : 'block';
-    }
+    if (qualityField) qualityField.style.display = isVocals ? 'none' : 'block';
 }
 
 
@@ -676,95 +675,78 @@ function showResult(job) {
         document.getElementById("enhanced-prompt-text").textContent = job.enhanced_prompt;
     }
 
-    // Audio — try with crossOrigin for visualizer, fall back without if CORS blocks
-    const audio = document.getElementById("best-audio");
-    const canvas = document.getElementById("audio-visualizer");
-    if (canvas) canvas.style.display = "block";
-    audio.crossOrigin = "anonymous";
-    audio.onerror = () => {
-        if (audio.crossOrigin) {
-            console.warn("CORS blocked audio — retrying without crossOrigin (visualizer disabled)");
-            audio.crossOrigin = null;
-            audio.src = result.best.url;
-            audio.load();
-            const cvs = document.getElementById("audio-visualizer");
-            if (cvs) cvs.style.display = "none";
-        }
-    };
-    audio.src = result.best.url;
-    initMainPlayer();
-
-    // Download button data
+    // Download best button data
     document.getElementById("download-best-btn").dataset.url = result.best.url;
 
-    // Alternatives as tabs
-    if (result.alternatives && result.alternatives.length > 0) {
-        const altArea = document.getElementById("alternatives-area");
-        altArea.style.display = "block";
-        const tabsEl = document.getElementById("alt-tabs");
-        const contentEl = document.getElementById("alt-content");
-        tabsEl.innerHTML = "";
-        contentEl.innerHTML = "";
-        tabsEl.setAttribute("role", "tablist");
+    // Build all variations as cards (best + alternatives)
+    const allVariations = [
+        { ...result.best, isBest: true, label: 'Variation 1' },
+        ...result.alternatives.map((alt, i) => ({ ...alt, isBest: false, label: `Variation ${i + 2}` })),
+    ];
 
-        result.alternatives.forEach((alt, i) => {
-            const tabId = `alt-tab-${i}`;
-            const panelId = `alt-panel-${i}`;
+    const container = document.getElementById("variations-area");
+    container.innerHTML = "";
 
-            const tab = document.createElement("button");
-            tab.className = "alt-tab" + (i === 0 ? " active" : "");
-            tab.textContent = `Variation ${i + 2} (${alt.score}/10)`;
-            tab.dataset.index = String(i);
-            tab.id = tabId;
-            tab.setAttribute("role", "tab");
-            tab.setAttribute("aria-selected", i === 0 ? "true" : "false");
-            tab.setAttribute("aria-controls", panelId);
-            tab.onclick = () => switchAltTab(i);
-            tabsEl.appendChild(tab);
+    allVariations.forEach((v, i) => {
+        const card = document.createElement("div");
+        card.className = "variation-card" + (v.isBest ? " is-best" : "");
 
-            const panel = document.createElement("div");
-            panel.className = "alt-panel" + (i === 0 ? " active" : "");
-            panel.dataset.index = String(i);
-            panel.id = panelId;
-            panel.setAttribute("role", "tabpanel");
-            panel.setAttribute("aria-labelledby", tabId);
+        // Header: label + badge + score
+        const header = document.createElement("div");
+        header.className = "variation-card-header";
 
-            const scoreText = document.createElement("p");
-            scoreText.className = "alt-score-text";
-            scoreText.textContent = alt.reasoning;
+        const labelWrap = document.createElement("span");
+        labelWrap.className = "variation-label";
+        labelWrap.appendChild(document.createTextNode(v.label));
+        if (v.isBest) {
+            const badge = document.createElement("span");
+            badge.className = "best-badge";
+            badge.textContent = "Best";
+            labelWrap.appendChild(badge);
+        }
+        header.appendChild(labelWrap);
 
-            const miniPlayer = createMiniPlayer(alt.url);
+        const scoreCls = v.score >= 7 ? "good" : v.score >= 5 ? "mid" : "low";
+        const scoreSpan = document.createElement("span");
+        scoreSpan.className = "variation-score " + scoreCls;
+        scoreSpan.textContent = v.score + "/10";
+        header.appendChild(scoreSpan);
 
-            const dlBtn = document.createElement("button");
-            dlBtn.className = "btn-outline";
-            dlBtn.textContent = "Download";
-            dlBtn.style.marginTop = "0.5rem";
-            dlBtn.onclick = () => downloadAudio(alt.url, `variation-${i + 2}.mp3`);
+        card.appendChild(header);
 
-            panel.append(scoreText, miniPlayer, dlBtn);
-            contentEl.appendChild(panel);
-        });
-    }
-}
+        // Reasoning
+        if (v.reasoning) {
+            const reasoning = document.createElement("p");
+            reasoning.className = "variation-reasoning";
+            reasoning.textContent = v.reasoning;
+            card.appendChild(reasoning);
+        }
 
-function switchAltTab(index) {
-    const idx = String(index);
-    document.querySelectorAll(".alt-tab").forEach(t => {
-        const isActive = t.dataset.index === idx;
-        t.classList.toggle("active", isActive);
-        t.setAttribute("aria-selected", isActive ? "true" : "false");
-    });
-    document.querySelectorAll(".alt-panel").forEach(p => {
-        p.classList.toggle("active", p.dataset.index === idx);
+        // Mini player
+        if (v.url) card.appendChild(createMiniPlayer(v.url));
+
+        // Download button
+        const actions = document.createElement("div");
+        actions.className = "variation-actions";
+        const dlBtn = document.createElement("button");
+        dlBtn.className = "btn-outline";
+        dlBtn.textContent = "Download";
+        dlBtn.onclick = () => downloadAudio(v.url, `munoai-${v.isBest ? 'best' : 'variation-' + (i + 1)}.mp3`);
+        actions.appendChild(dlBtn);
+        card.appendChild(actions);
+
+        container.appendChild(card);
     });
 }
 
 function hideResults() {
     document.getElementById("enhanced-prompt-area").style.display = "none";
-    document.getElementById("alternatives-area").style.display = "none";
-    document.getElementById("alt-tabs").innerHTML = "";
-    document.getElementById("alt-content").innerHTML = "";
-    destroyMainPlayer();
+    const container = document.getElementById("variations-area");
+    if (container) container.innerHTML = "";
+    // Stop any playing mini players
+    document.querySelectorAll(".mini-player audio").forEach(a => {
+        if (!a.paused) a.pause();
+    });
     resultShown = false;
     currentView = null;
 }
@@ -835,194 +817,16 @@ function createScoreGauge(score, max) {
 }
 
 
-// ── Custom Audio Player (Main) ──────────────────────────────────────
+// ── Audio Helpers ────────────────────────────────────────────────────
 
-let audioContext = null;
-let analyserNode = null;
-let sourceNode = null;
-let animFrameId = null;
-let canvasResizeHandler = null;
-let mainPlayerInitialized = false;
-
-const PLAY_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
-const PAUSE_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>';
-
-function initMainPlayer() {
-    if (mainPlayerInitialized) return;
-
-    const audio = document.getElementById("best-audio");
-    const playBtn = document.getElementById("play-btn");
-    const progressTrack = document.getElementById("player-progress-track");
-    const progressFill = document.getElementById("player-progress-fill");
-    const timeDisplay = document.getElementById("player-time");
-    const canvas = document.getElementById("audio-visualizer");
-
-    if (!audio || !playBtn) return;
-
-    mainPlayerInitialized = true;
-
-    playBtn.onclick = () => {
-        // Only init audio context if CORS is enabled (needed for visualizer)
-        if (!audioContext && audio.crossOrigin) {
-            initAudioContext(audio, canvas);
+function pauseAllAudio() {
+    document.querySelectorAll(".mini-player audio").forEach(a => {
+        if (!a.paused) {
+            a.pause();
+            const btn = a.parentElement.querySelector(".mini-play-btn");
+            if (btn) btn.innerHTML = MINI_PLAY_SVG;
         }
-
-        if (audio.paused) {
-            if (audioContext) audioContext.resume();
-            audio.play().catch(err => {
-                console.error("Playback failed:", err);
-                showToast("Playback failed. Try again.", "error");
-            });
-            playBtn.classList.add("playing");
-            playBtn.innerHTML = PAUSE_SVG;
-            if (analyserNode) startVisualizer(canvas);
-        } else {
-            audio.pause();
-            playBtn.classList.remove("playing");
-            playBtn.innerHTML = PLAY_SVG;
-            stopVisualizer();
-        }
-    };
-
-    progressTrack.onclick = (e) => {
-        const rect = progressTrack.getBoundingClientRect();
-        const percent = (e.clientX - rect.left) / rect.width;
-        if (audio.duration) {
-            audio.currentTime = percent * audio.duration;
-        }
-    };
-
-    audio.ontimeupdate = () => {
-        if (audio.duration) {
-            const percent = (audio.currentTime / audio.duration) * 100;
-            progressFill.style.width = percent + "%";
-            timeDisplay.textContent = formatTime(audio.currentTime) + " / " + formatTime(audio.duration);
-        }
-    };
-
-    audio.onended = () => {
-        playBtn.classList.remove("playing");
-        playBtn.innerHTML = PLAY_SVG;
-        progressFill.style.width = "0%";
-        stopVisualizer();
-    };
-
-    audio.onloadedmetadata = () => {
-        timeDisplay.textContent = "0:00 / " + formatTime(audio.duration);
-    };
-}
-
-function resizeCanvas(canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
-}
-
-function initAudioContext(audio, canvas) {
-    if (audioContext) return;
-
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    analyserNode = audioContext.createAnalyser();
-    analyserNode.fftSize = 256;
-    sourceNode = audioContext.createMediaElementSource(audio);
-    sourceNode.connect(analyserNode);
-    analyserNode.connect(audioContext.destination);
-
-    resizeCanvas(canvas);
-
-    if (canvasResizeHandler) {
-        window.removeEventListener("resize", canvasResizeHandler);
-    }
-    canvasResizeHandler = () => resizeCanvas(canvas);
-    window.addEventListener("resize", canvasResizeHandler);
-}
-
-function startVisualizer(canvas) {
-    if (!analyserNode) return;
-
-    const ctx = canvas.getContext("2d");
-    const bufferLength = analyserNode.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
-    const dpr = window.devicePixelRatio || 1;
-    const width = canvas.width / dpr;
-    const height = canvas.height / dpr;
-
-    function draw() {
-        animFrameId = requestAnimationFrame(draw);
-        analyserNode.getByteFrequencyData(dataArray);
-
-        ctx.clearRect(0, 0, width, height);
-
-        const barCount = 64;
-        const barWidth = width / barCount;
-        const gap = 1;
-
-        for (let i = 0; i < barCount; i++) {
-            const dataIndex = Math.floor(i * bufferLength / barCount);
-            const value = dataArray[dataIndex] / 255;
-            const barHeight = value * height * 0.9;
-
-            const gradient = ctx.createLinearGradient(0, height, 0, height - barHeight);
-            gradient.addColorStop(0, "rgba(124, 58, 237, 0.8)");
-            gradient.addColorStop(0.5, "rgba(99, 102, 241, 0.7)");
-            gradient.addColorStop(1, "rgba(6, 182, 212, 0.6)");
-
-            ctx.fillStyle = gradient;
-            ctx.fillRect(
-                i * barWidth + gap / 2,
-                height - barHeight,
-                barWidth - gap,
-                barHeight
-            );
-        }
-    }
-
-    draw();
-}
-
-function stopVisualizer() {
-    if (animFrameId) {
-        cancelAnimationFrame(animFrameId);
-        animFrameId = null;
-    }
-}
-
-function destroyMainPlayer() {
-    stopVisualizer();
-    if (canvasResizeHandler) {
-        window.removeEventListener("resize", canvasResizeHandler);
-        canvasResizeHandler = null;
-    }
-    const audio = document.getElementById("best-audio");
-    if (audio) {
-        audio.pause();
-        audio.ontimeupdate = null;
-        audio.onended = null;
-        audio.onloadedmetadata = null;
-    }
-
-    const playBtn = document.getElementById("play-btn");
-    if (playBtn) {
-        playBtn.classList.remove("playing");
-        playBtn.innerHTML = PLAY_SVG;
-    }
-
-    const fill = document.getElementById("player-progress-fill");
-    if (fill) fill.style.width = "0%";
-    const time = document.getElementById("player-time");
-    if (time) time.textContent = "0:00 / 0:00";
-
-    const canvas = document.getElementById("audio-visualizer");
-    if (canvas) {
-        const dpr = window.devicePixelRatio || 1;
-        const ctx = canvas.getContext("2d");
-        ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
-    }
-
-    mainPlayerInitialized = false;
+    });
 }
 
 
@@ -1056,7 +860,7 @@ function createMiniPlayer(url) {
 
     playBtn.onclick = (e) => {
         e.stopPropagation();
-        // Pause all other mini players
+        // Pause all other audio (mini players)
         document.querySelectorAll(".mini-player audio").forEach(a => {
             if (a !== audio && !a.paused) {
                 a.pause();
@@ -1278,7 +1082,7 @@ async function loadHistory() {
         const items = await apiFetch("/api/history");
 
         // Hash check — skip DOM rebuild if data unchanged
-        const hash = JSON.stringify(items.map(i => `${i.prompt}|${i.status}|${i.score}|${i.created_at}|${i.result_url || ''}|${i.music_mode || ''}|${i.duration || ''}|${i.genre || ''}|${i.mood || ''}`));
+        const hash = JSON.stringify(items.map(i => `${i.prompt}|${i.status}|${i.score}|${i.created_at}|${i.result_url || ''}|${i.music_mode || ''}|${i.enhanced_prompt || ''}|${i.reasoning || ''}|${(i.alternatives || []).length}|${i.error || ''}`));
         if (hash === lastHistoryHash) return;
         lastHistoryHash = hash;
 
@@ -1308,6 +1112,7 @@ async function loadHistory() {
             const card = document.createElement("div");
             card.className = "track-card";
 
+            // Top row: prompt + score
             const top = document.createElement("div");
             top.className = "tc-top";
 
@@ -1324,6 +1129,7 @@ async function loadHistory() {
                 top.appendChild(scoreBadge);
             }
 
+            // Meta row: status + date + tags
             const meta = document.createElement("div");
             meta.className = "tc-meta";
 
@@ -1339,7 +1145,6 @@ async function loadHistory() {
 
             meta.appendChild(document.createTextNode(" \u00b7 " + formatDate(item.created_at)));
 
-            // Show metadata tags (mode, duration, genre)
             const tags = [];
             if (item.music_mode === 'vocals') tags.push('Vocals');
             if (item.duration) tags.push(item.duration + 's');
@@ -1351,12 +1156,124 @@ async function loadHistory() {
 
             card.append(top, meta);
 
-            if (item.result_url) {
+            // Expanded content (shown on click)
+            const hasContent = item.result_url || item.error || item.enhanced_prompt;
+            if (hasContent) {
                 card.setAttribute('data-clickable', '');
-                const playerArea = document.createElement("div");
-                playerArea.className = "tc-player";
-                playerArea.appendChild(createMiniPlayer(item.result_url));
-                card.appendChild(playerArea);
+
+                const expanded = document.createElement("div");
+                expanded.className = "tc-expanded";
+
+                // Best track player
+                if (item.result_url) {
+                    const section = document.createElement("div");
+                    section.className = "tc-section";
+                    section.appendChild(createMiniPlayer(item.result_url));
+                    expanded.appendChild(section);
+                }
+
+                // Reasoning
+                if (item.reasoning) {
+                    const section = document.createElement("div");
+                    section.className = "tc-section";
+                    const label = document.createElement("div");
+                    label.className = "tc-section-label";
+                    label.textContent = "Why this score";
+                    const text = document.createElement("p");
+                    text.className = "tc-reasoning";
+                    text.textContent = item.reasoning;
+                    section.append(label, text);
+                    expanded.appendChild(section);
+                }
+
+                // Enhanced prompt
+                if (item.enhanced_prompt) {
+                    const section = document.createElement("div");
+                    section.className = "tc-section";
+                    const label = document.createElement("div");
+                    label.className = "tc-section-label";
+                    label.textContent = "Enhanced prompt";
+                    const text = document.createElement("p");
+                    text.className = "tc-enhanced-prompt";
+                    text.textContent = item.enhanced_prompt;
+                    section.append(label, text);
+                    expanded.appendChild(section);
+                }
+
+                // Alternatives
+                if (item.alternatives && item.alternatives.length > 0) {
+                    const altsTitle = document.createElement("div");
+                    altsTitle.className = "tc-alts-title";
+                    altsTitle.textContent = `Other variations (${item.alternatives.length})`;
+                    expanded.appendChild(altsTitle);
+
+                    item.alternatives.forEach((alt, i) => {
+                        const altCard = document.createElement("div");
+                        altCard.className = "tc-alt-card";
+
+                        const altHeader = document.createElement("div");
+                        altHeader.className = "tc-alt-header";
+                        const altLabel = document.createElement("span");
+                        altLabel.textContent = `Variation ${i + 2}`;
+                        const scoreCls = alt.score >= 7 ? "good" : alt.score >= 5 ? "mid" : "low";
+                        const altScore = document.createElement("span");
+                        altScore.className = "variation-score " + scoreCls;
+                        altScore.textContent = alt.score + "/10";
+                        altHeader.append(altLabel, altScore);
+                        altCard.appendChild(altHeader);
+
+                        if (alt.reasoning) {
+                            const altReasoning = document.createElement("p");
+                            altReasoning.className = "tc-alt-reasoning";
+                            altReasoning.textContent = alt.reasoning;
+                            altCard.appendChild(altReasoning);
+                        }
+
+                        if (alt.url) altCard.appendChild(createMiniPlayer(alt.url));
+                        expanded.appendChild(altCard);
+                    });
+                }
+
+                // Error message for failed jobs
+                if (item.error) {
+                    const section = document.createElement("div");
+                    section.className = "tc-section";
+                    const label = document.createElement("div");
+                    label.className = "tc-section-label";
+                    label.textContent = "Error";
+                    const text = document.createElement("p");
+                    text.className = "tc-error";
+                    text.textContent = item.error;
+                    section.append(label, text);
+                    expanded.appendChild(section);
+                }
+
+                // Action buttons
+                const actions = document.createElement("div");
+                actions.className = "tc-actions";
+
+                if (item.result_url) {
+                    const dlBtn = document.createElement("button");
+                    dlBtn.className = "btn-outline";
+                    dlBtn.textContent = "Download";
+                    dlBtn.onclick = (e) => {
+                        e.stopPropagation();
+                        downloadAudio(item.result_url, 'munoai-track.mp3');
+                    };
+                    actions.appendChild(dlBtn);
+                }
+
+                const againBtn = document.createElement("button");
+                againBtn.className = "btn-ghost";
+                againBtn.textContent = "Generate Again";
+                againBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    prefillFromHistory(item);
+                };
+                actions.appendChild(againBtn);
+
+                expanded.appendChild(actions);
+                card.appendChild(expanded);
                 card.onclick = () => card.classList.toggle("expanded");
             }
 
@@ -1365,6 +1282,29 @@ async function loadHistory() {
     } catch (err) {
         console.error("Failed to load history:", err);
     }
+}
+
+function prefillFromHistory(item) {
+    // Switch to Create tab and prefill the form
+    switchTab('create');
+    hideResults();
+    showView('view-input');
+
+    document.getElementById('prompt').value = item.prompt;
+    updateCharCounter();
+
+    setActiveInGroup('mode-segments', item.music_mode || 'instrumental');
+    onModeChange(item.music_mode || 'instrumental');
+
+    if (item.genre) setActiveInGroup('genre-pills', item.genre);
+    else setActiveInGroup('genre-pills', '');
+
+    if (item.mood) setActiveInGroup('mood-pills', item.mood);
+    else setActiveInGroup('mood-pills', '');
+
+    if (item.duration) setActiveInGroup('duration-segments', String(item.duration));
+
+    document.getElementById('prompt').focus();
 }
 
 function formatDate(dateStr) {
@@ -1387,6 +1327,7 @@ function formatDate(dateStr) {
 
 function switchTab(tab) {
     if (tab === activeTab) return;
+    pauseAllAudio();
     activeTab = tab;
 
     document.querySelectorAll('.app-tab').forEach(t => {

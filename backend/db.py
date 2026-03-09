@@ -120,10 +120,20 @@ def get_user_history(user_id: str, limit: int = 50) -> list[dict]:
     for row in rows:
         result_url = None
         score = row["score"]
+        reasoning = None
+        alternatives = []
         if row["result_json"]:
             try:
                 result = json.loads(row["result_json"])
-                result_url = result.get("best", {}).get("url")
+                best = result.get("best", {})
+                result_url = best.get("url")
+                reasoning = best.get("reasoning")
+                for alt in result.get("alternatives", []):
+                    alternatives.append({
+                        "url": alt.get("url", ""),
+                        "score": alt.get("score", 0),
+                        "reasoning": alt.get("reasoning", ""),
+                    })
             except json.JSONDecodeError:
                 pass
 
@@ -138,5 +148,9 @@ def get_user_history(user_id: str, limit: int = 50) -> list[dict]:
             "duration": row["duration"] if "duration" in row.keys() else None,
             "genre": row["genre"] if "genre" in row.keys() else None,
             "mood": row["mood"] if "mood" in row.keys() else None,
+            "enhanced_prompt": row["enhanced_prompt"] if "enhanced_prompt" in row.keys() else None,
+            "reasoning": reasoning,
+            "alternatives": alternatives,
+            "error": row["error"] if "error" in row.keys() else None,
         })
     return items
