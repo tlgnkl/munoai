@@ -158,7 +158,14 @@ async def run_pipeline(job_id: str) -> None:
         # Build result
         best = scored[0]
         alternatives = scored[1:] if len(scored) > 1 else []
-        result = GenerationResult(best=best, alternatives=alternatives)
+        # Vocals always produces 1 variation by design (no knobs to vary)
+        effective_requested = 1 if music_mode == "vocals" else num_variations
+        result = GenerationResult(
+            best=best,
+            alternatives=alternatives,
+            requested_variations=effective_requested,
+            failed_count=max(0, effective_requested - len(variations)),
+        )
 
         job_manager.update_job(
             job_id,

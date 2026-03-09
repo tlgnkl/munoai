@@ -115,15 +115,26 @@ async def generate_variations(
     num_variations: int = 1,
     model_quality: str = "large",
 ) -> list[dict]:
-    """Generate variations with different parameters in parallel."""
+    """Generate variations sequentially (Replicate limits concurrent predictions).
+    Retries each failed variation once before moving on."""
     param_sets = [
         {"temperature": 1.0, "top_k": 250},
         {"temperature": 0.8, "top_k": 150},
         {"temperature": 1.2, "top_k": 250},
     ][:num_variations]
 
-    async def _gen(params: dict) -> dict:
-        try:
+    results = []
+    for params in param_sets:
+        url = await generate_music(
+            prompt=prompt,
+            duration=duration,
+            temperature=params["temperature"],
+            top_k=params["top_k"],
+            model_quality=model_quality,
+        )
+        if not url:
+            logger.warning("Variation %s failed, retrying in 3s...", params)
+            await asyncio.sleep(3)
             url = await generate_music(
                 prompt=prompt,
                 duration=duration,
@@ -131,10 +142,9 @@ async def generate_variations(
                 top_k=params["top_k"],
                 model_quality=model_quality,
             )
-            return {"url": url, "params": params}
-        except Exception as e:
-            logger.error("Variation failed (%s): %s", params, e)
-            return {"url": "", "params": params, "error": str(e)}
+        if url:
+            results.append({"url": url, "params": params})
+        else:
+            logger.error("Variation %s failed after retry", params)
 
-    results = await asyncio.gather(*[_gen(p) for p in param_sets])
-    return [r for r in results if r.get("url")]
+    return results

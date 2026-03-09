@@ -62,6 +62,8 @@ class GenerationVariant(BaseModel):
 class GenerationResult(BaseModel):
     best: GenerationVariant
     alternatives: list[GenerationVariant] = []
+    requested_variations: int = 1
+    failed_count: int = 0
 
 
 class JobResponse(BaseModel):

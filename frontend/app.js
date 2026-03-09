@@ -279,7 +279,7 @@ function trapFocusInModal(e) {
 
 let currentPollInterval = null;
 let isGenerating = false;
-let lastGenerationParams = null;
+let lastGenerationParams = (() => { try { return JSON.parse(localStorage.getItem("munoai_last_params")); } catch { return null; } })();
 let costDebounceTimer = null;
 let elapsedInterval = null;
 let currentPipelineStep = null;
@@ -395,6 +395,7 @@ async function submitGeneration() {
     const enhance_prompt = document.getElementById("enhance").value === "true";
 
     lastGenerationParams = { prompt, lyrics, music_mode, genre, mood, duration, num_variations, model_quality, enhance_prompt };
+    try { localStorage.setItem("munoai_last_params", JSON.stringify(lastGenerationParams)); } catch {}
 
     isGenerating = true;
     resultShown = false;
@@ -662,10 +663,16 @@ function resetPipeline() {
     });
     document.getElementById("stage-enhance-detail").textContent = "";
     const mode = getActiveValue("mode-segments") || "instrumental";
-    document.getElementById("stage-generate-detail").textContent =
-        mode === "vocals"
-            ? "Vocal generation takes 1\u20135 minutes (cold start may add time)"
-            : "This usually takes 30\u201360 seconds";
+    const vars = parseInt(document.getElementById("variations").value) || 1;
+    let genDetail;
+    if (mode === "vocals") {
+        genDetail = "Vocal generation takes 1\u20135 minutes (cold start may add time)";
+    } else if (vars > 1) {
+        genDetail = `Generating ${vars} variations sequentially \u2014 about ${vars * 30}\u2013${vars * 60} seconds`;
+    } else {
+        genDetail = "This usually takes 30\u201360 seconds";
+    }
+    document.getElementById("stage-generate-detail").textContent = genDetail;
     document.getElementById("stage-evaluate-detail").textContent = "";
 }
 
@@ -699,6 +706,7 @@ function updateJobUI(job) {
 
     if (job.status === "complete" && job.result && !resultShown) {
         resultShown = true;
+        resetGenerating();
         if (activeTab !== 'create') switchTab('create');
         showView("view-results");
         showResult(job);
@@ -746,7 +754,14 @@ function showResult(job) {
             const s = elapsed % 60;
             tags.push('Generated in ' + (m > 0 ? m + 'm ' : '') + s + 's');
         }
-        tags.push((1 + result.alternatives.length) + ' total variation' + (result.alternatives.length > 0 ? 's' : ''));
+        const totalReturned = 1 + result.alternatives.length;
+        const requested = result.requested_variations || totalReturned;
+        const failed = result.failed_count || 0;
+        if (failed > 0) {
+            tags.push(totalReturned + ' of ' + requested + ' variations (' + failed + ' failed)');
+        } else {
+            tags.push(totalReturned + ' variation' + (totalReturned > 1 ? 's' : ''));
+        }
         tags.forEach(t => {
             const tag = document.createElement('span');
             tag.className = 'result-meta-tag';
@@ -776,6 +791,15 @@ function showResult(job) {
 
     const container = document.getElementById("variations-area");
     container.innerHTML = "";
+
+    // Show warning if some variations failed
+    if (result.failed_count > 0) {
+        const warn = document.createElement("div");
+        warn.className = "variations-warning";
+        warn.setAttribute("role", "alert");
+        warn.textContent = `${result.failed_count} of ${result.requested_variations} variations failed to generate. Only ${allVariations.length} variation${allVariations.length > 1 ? 's' : ''} available.`;
+        container.appendChild(warn);
+    }
 
     allVariations.forEach((v, i) => {
         const card = document.createElement("div");
@@ -839,6 +863,7 @@ function hideResults() {
     pauseAllAudio();
     resultShown = false;
     currentView = null;
+    generationStartTime = null;
 }
 
 
@@ -1129,21 +1154,34 @@ function copyEnhancedPrompt() {
 }
 
 function regenerateWithSameParams() {
-    if (!lastGenerationParams || isGenerating) return;
+    if (isGenerating) return;
 
-    document.getElementById("prompt").value = lastGenerationParams.prompt;
-    setActiveInGroup("mode-segments", lastGenerationParams.music_mode || "instrumental");
-    onModeChange(lastGenerationParams.music_mode || "instrumental");
-    if (lastGenerationParams.lyrics) {
-        const lyricsEl = document.getElementById("lyrics");
-        if (lyricsEl) lyricsEl.value = lastGenerationParams.lyrics;
+    // Restore params to form if we have them (e.g. after page refresh, lastGenerationParams may be null)
+    if (lastGenerationParams) {
+        document.getElementById("prompt").value = lastGenerationParams.prompt;
+        updateCharCounter();
+        setActiveInGroup("mode-segments", lastGenerationParams.music_mode || "instrumental");
+        onModeChange(lastGenerationParams.music_mode || "instrumental");
+        if (lastGenerationParams.lyrics) {
+            const lyricsEl = document.getElementById("lyrics");
+            if (lyricsEl) lyricsEl.value = lastGenerationParams.lyrics;
+        }
+        setActiveInGroup("genre-pills", lastGenerationParams.genre || "");
+        setActiveInGroup("mood-pills", lastGenerationParams.mood || "");
+        setActiveInGroup("duration-segments", String(lastGenerationParams.duration));
+        document.getElementById("variations").value = lastGenerationParams.num_variations;
+        document.getElementById("quality").value = lastGenerationParams.model_quality;
+        document.getElementById("enhance").value = lastGenerationParams.enhance_prompt ? "true" : "false";
     }
-    setActiveInGroup("genre-pills", lastGenerationParams.genre || "");
-    setActiveInGroup("mood-pills", lastGenerationParams.mood || "");
-    setActiveInGroup("duration-segments", String(lastGenerationParams.duration));
-    document.getElementById("variations").value = lastGenerationParams.num_variations;
-    document.getElementById("quality").value = lastGenerationParams.model_quality;
-    document.getElementById("enhance").value = lastGenerationParams.enhance_prompt ? "true" : "false";
+
+    // If prompt is still empty (no params to restore), just go to input view
+    const prompt = document.getElementById("prompt").value.trim();
+    if (!prompt) {
+        hideResults();
+        showView("view-input");
+        document.getElementById("prompt").focus();
+        return;
+    }
 
     hideResults();
     submitGeneration();
@@ -1338,7 +1376,14 @@ async function loadHistory() {
                             altCard.appendChild(altReasoning);
                         }
 
-                        if (alt.url) altCard.appendChild(createMiniPlayer(alt.url));
+                        if (alt.url) {
+                            altCard.appendChild(createMiniPlayer(alt.url));
+                            const altDl = document.createElement("button");
+                            altDl.className = "btn-outline btn-sm";
+                            altDl.textContent = "Download";
+                            altDl.onclick = (e) => { e.stopPropagation(); downloadAudio(alt.url, `munoai-variation-${i + 2}.mp3`); };
+                            altCard.appendChild(altDl);
+                        }
                         expanded.appendChild(altCard);
                     });
                 }
@@ -1537,6 +1582,27 @@ document.addEventListener("DOMContentLoaded", () => {
             document.getElementById("prompt").focus();
         });
     });
+
+    // Restore form from last generation params (survives page refresh)
+    if (lastGenerationParams) {
+        const p = lastGenerationParams;
+        if (p.prompt) document.getElementById("prompt").value = p.prompt;
+        if (p.music_mode) {
+            setActiveInGroup("mode-segments", p.music_mode);
+            onModeChange(p.music_mode);
+        }
+        if (p.lyrics) {
+            const lyricsEl = document.getElementById("lyrics");
+            if (lyricsEl) lyricsEl.value = p.lyrics;
+        }
+        if (p.genre != null) setActiveInGroup("genre-pills", p.genre || "");
+        if (p.mood != null) setActiveInGroup("mood-pills", p.mood || "");
+        if (p.duration) setActiveInGroup("duration-segments", String(p.duration));
+        if (p.num_variations) document.getElementById("variations").value = p.num_variations;
+        if (p.model_quality) document.getElementById("quality").value = p.model_quality;
+        if (p.enhance_prompt != null) document.getElementById("enhance").value = p.enhance_prompt ? "true" : "false";
+        updateCharCounter();
+    }
 
     // Initial cost estimate
     updateCostEstimate();
