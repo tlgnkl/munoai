@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
-      - run: pytest --cov=backend --cov-fail-under=80 -q
+      - run: pytest tests/unit tests/integration --cov=backend --cov-fail-under=80 -q
         env:
           REPLICATE_API_TOKEN: test
           OPENROUTER_API_KEY: test
