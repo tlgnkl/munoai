@@ -14,7 +14,7 @@ async function initClerk() {
 
         await new Promise((resolve, reject) => {
             const script = document.createElement("script");
-            script.src = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@latest/dist/clerk.browser.js";
+            script.src = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js";
             script.setAttribute("data-clerk-publishable-key", pk);
             script.crossOrigin = "anonymous";
             script.onload = resolve;
@@ -109,18 +109,34 @@ async function apiFetch(path, options = {}) {
         throw new Error("Not authenticated");
     }
 
-    const resp = await fetch(path, {
-        ...options,
-        headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`,
-            ...(options.headers || {}),
-        },
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+    let resp;
+    try {
+        resp = await fetch(path, {
+            ...options,
+            signal: controller.signal,
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${token}`,
+                ...(options.headers || {}),
+            },
+        });
+    } catch (e) {
+        clearTimeout(timeoutId);
+        if (e.name === 'AbortError') {
+            throw Object.assign(new Error("Request timed out"), { status: 0 });
+        }
+        throw e;
+    }
+    clearTimeout(timeoutId);
 
     if (!resp.ok) {
-        const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-        throw new Error(err.detail || `API error ${resp.status}`);
+        const body = await resp.json().catch(() => ({ detail: resp.statusText }));
+        const err = new Error(body.detail || `API error ${resp.status}`);
+        err.status = resp.status;
+        throw err;
     }
 
     return resp.json();
@@ -217,12 +233,45 @@ function onModeChange(mode) {
 
 // ── Modal ───────────────────────────────────────────────────────────
 
+let previouslyFocused = null;
+
 function openModal() {
-    document.getElementById("settings-modal").style.display = "flex";
+    previouslyFocused = document.activeElement;
+    const modal = document.getElementById("settings-modal");
+    modal.style.display = "flex";
+    const first = modal.querySelector("select, button, input, [tabindex]");
+    if (first) first.focus();
 }
 
 function closeModal() {
     document.getElementById("settings-modal").style.display = "none";
+    if (previouslyFocused) {
+        previouslyFocused.focus();
+        previouslyFocused = null;
+    }
+}
+
+function trapFocusInModal(e) {
+    const modal = document.getElementById("settings-modal");
+    if (modal.style.display === "none") return;
+    if (e.key !== "Tab") return;
+
+    const focusable = modal.querySelectorAll("select, button, input, [tabindex]:not([tabindex=\"-1\"])");
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+
+    if (e.shiftKey) {
+        if (document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+        }
+    } else {
+        if (document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    }
 }
 
 
@@ -275,7 +324,10 @@ async function submitGeneration() {
     if (isGenerating) return;
 
     const prompt = document.getElementById("prompt").value.trim();
-    if (!prompt) return;
+    if (!prompt) {
+        showToast('Please enter a description of the music you want to create.', 'error');
+        return;
+    }
 
     const music_mode = getActiveValue("mode-segments") || "instrumental";
     const lyricsEl = document.getElementById("lyrics");
@@ -440,7 +492,7 @@ function pollJob(jobId) {
             currentPollInterval = setTimeout(doPoll, currentPollDelay);
         } catch (err) {
             // If job not found (404) — server restarted, job is gone
-            if (err.message && err.message.includes("not found")) {
+            if (err.status === 404) {
                 currentPollInterval = null;
                 currentJobId = null;
                 localStorage.removeItem("munoai_active_job");
@@ -653,18 +705,29 @@ function showResult(job) {
         const contentEl = document.getElementById("alt-content");
         tabsEl.innerHTML = "";
         contentEl.innerHTML = "";
+        tabsEl.setAttribute("role", "tablist");
 
         result.alternatives.forEach((alt, i) => {
+            const tabId = `alt-tab-${i}`;
+            const panelId = `alt-panel-${i}`;
+
             const tab = document.createElement("button");
             tab.className = "alt-tab" + (i === 0 ? " active" : "");
             tab.textContent = `Variation ${i + 2} (${alt.score}/10)`;
             tab.dataset.index = String(i);
+            tab.id = tabId;
+            tab.setAttribute("role", "tab");
+            tab.setAttribute("aria-selected", i === 0 ? "true" : "false");
+            tab.setAttribute("aria-controls", panelId);
             tab.onclick = () => switchAltTab(i);
             tabsEl.appendChild(tab);
 
             const panel = document.createElement("div");
             panel.className = "alt-panel" + (i === 0 ? " active" : "");
             panel.dataset.index = String(i);
+            panel.id = panelId;
+            panel.setAttribute("role", "tabpanel");
+            panel.setAttribute("aria-labelledby", tabId);
 
             const scoreText = document.createElement("p");
             scoreText.className = "alt-score-text";
@@ -687,7 +750,9 @@ function showResult(job) {
 function switchAltTab(index) {
     const idx = String(index);
     document.querySelectorAll(".alt-tab").forEach(t => {
-        t.classList.toggle("active", t.dataset.index === idx);
+        const isActive = t.dataset.index === idx;
+        t.classList.toggle("active", isActive);
+        t.setAttribute("aria-selected", isActive ? "true" : "false");
     });
     document.querySelectorAll(".alt-panel").forEach(p => {
         p.classList.toggle("active", p.dataset.index === idx);
@@ -776,6 +841,7 @@ let audioContext = null;
 let analyserNode = null;
 let sourceNode = null;
 let animFrameId = null;
+let canvasResizeHandler = null;
 let mainPlayerInitialized = false;
 
 const PLAY_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
@@ -846,6 +912,15 @@ function initMainPlayer() {
     };
 }
 
+function resizeCanvas(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+}
+
 function initAudioContext(audio, canvas) {
     if (audioContext) return;
 
@@ -856,12 +931,13 @@ function initAudioContext(audio, canvas) {
     sourceNode.connect(analyserNode);
     analyserNode.connect(audioContext.destination);
 
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
+    resizeCanvas(canvas);
+
+    if (canvasResizeHandler) {
+        window.removeEventListener("resize", canvasResizeHandler);
+    }
+    canvasResizeHandler = () => resizeCanvas(canvas);
+    window.addEventListener("resize", canvasResizeHandler);
 }
 
 function startVisualizer(canvas) {
@@ -916,6 +992,10 @@ function stopVisualizer() {
 
 function destroyMainPlayer() {
     stopVisualizer();
+    if (canvasResizeHandler) {
+        window.removeEventListener("resize", canvasResizeHandler);
+        canvasResizeHandler = null;
+    }
     const audio = document.getElementById("best-audio");
     if (audio) {
         audio.pause();
@@ -1378,9 +1458,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (e.target === e.currentTarget) closeModal();
     });
 
-    // Escape key closes modal
+    // Escape key closes modal + focus trap
     document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") closeModal();
+        trapFocusInModal(e);
     });
 
     // Advanced settings change -> update cost

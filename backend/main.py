@@ -81,19 +81,26 @@ async def run_pipeline(job_id: str) -> None:
 
         if music_mode == "vocals":
             # ── Vocals pipeline (MiniMax Music 2.5) ──
-            job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
-            if job_manager.is_cancelled(job_id):
-                return
+            if do_enhance:
+                job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+                if job_manager.is_cancelled(job_id):
+                    return
 
-            style_prompt, final_lyrics = await enhance_vocals_prompt(
-                user_prompt=job["prompt"],
-                lyrics=job.get("lyrics"),
-                genre=job["genre"],
-                mood=job["mood"],
-                duration=job["duration"],
-            )
-            enhanced = f"{style_prompt}\n---\n{final_lyrics[:80]}..."
-            job_manager.update_job(job_id, enhanced_prompt=enhanced)
+                style_prompt, final_lyrics = await enhance_vocals_prompt(
+                    user_prompt=job["prompt"],
+                    lyrics=job.get("lyrics"),
+                    genre=job["genre"],
+                    mood=job["mood"],
+                    duration=job["duration"],
+                )
+                enhanced = f"{style_prompt}\n---\n{final_lyrics[:80]}..."
+                job_manager.update_job(job_id, enhanced_prompt=enhanced)
+            else:
+                style_prompt = job["prompt"]
+                final_lyrics = (job.get("lyrics") or "").strip()
+                if not final_lyrics:
+                    raise RuntimeError("Vocals mode requires lyrics when prompt enhancement is disabled")
+                enhanced = style_prompt
 
             if job_manager.is_cancelled(job_id):
                 return

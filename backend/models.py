@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 GENRES = Literal[
@@ -43,6 +43,13 @@ class GenerateRequest(BaseModel):
     @classmethod
     def empty_str_to_none(cls, v: str | None) -> str | None:
         return v or None
+
+    @model_validator(mode="after")
+    def vocals_needs_enhance_or_lyrics(self) -> "GenerateRequest":
+        """Vocals without lyrics AND without enhancement would send empty lyrics to MiniMax."""
+        if self.music_mode == "vocals" and not (self.lyrics or "").strip() and not self.enhance_prompt:
+            raise ValueError("Lyrics are required when prompt enhancement is disabled in vocals mode")
+        return self
 
 
 class GenerationVariant(BaseModel):

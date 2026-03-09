@@ -36,7 +36,7 @@ async def generate_music(
     try:
         output = await asyncio.wait_for(
             client.async_run(
-                "meta/musicgen:671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc9e36a837eedcfb",
+                "meta/musicgen",
                 input={
                     "prompt": prompt,
                     "model_version": model_version,
@@ -52,7 +52,7 @@ async def generate_music(
     except asyncio.TimeoutError:
         logger.error("Replicate generation timed out after 120s for prompt: %s", prompt[:50])
         return ""
-    url = str(output)
+    url = (output.url if hasattr(output, "url") else None) or str(output)
     logger.info("Generated audio (%s): %s", model_version, url)
     return url
 
@@ -77,7 +77,7 @@ async def generate_music_minimax(
             ),
             timeout=600,  # MiniMax cold start can take 5+ minutes
         )
-        url = str(output)
+        url = (output.url if hasattr(output, "url") else None) or str(output)
         logger.info("Generated vocal track (MiniMax): %s", url)
         return url
     except asyncio.TimeoutError:

@@ -1,7 +1,7 @@
 import logging
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     clerk_jwks_url: str = ""
 
     # Rate limiting
-    rate_limit_per_user: int = 10  # max generations per hour per user
+    rate_limit_per_user: int = Field(default=10, ge=1)  # max generations per hour per user
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

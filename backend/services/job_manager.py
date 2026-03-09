@@ -113,7 +113,7 @@ def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
         age = (now - job["created_at"]).total_seconds()
         if age > max_age_seconds and job["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
             expired.append(jid)
-        elif age > 600 and job["status"] not in (JobStatus.COMPLETE, JobStatus.FAILED):
+        elif age > 900 and job["status"] not in (JobStatus.COMPLETE, JobStatus.FAILED):
             logger.warning("Removing stuck job %s (status=%s, age=%ds)", jid, job["status"], int(age))
             # Persist stuck job as failed before removing from memory
             job["status"] = JobStatus.FAILED
