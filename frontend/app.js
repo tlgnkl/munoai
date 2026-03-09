@@ -52,6 +52,8 @@ function hideSkeleton() {
     document.getElementById("main-container").style.display = "block";
 }
 
+let appInitialized = false;
+
 function showSignedIn() {
     document.getElementById("sign-in").style.display = "none";
     document.getElementById("user-info").style.display = "flex";
@@ -60,13 +62,28 @@ function showSignedIn() {
         clerkInstance.user?.firstName ||
         "User";
     document.getElementById("app").style.display = "block";
-    loadHistory();
-    resumeActiveJob();
+    document.getElementById("app-tabs").style.display = "block";
+
+    // Only initialize once — Clerk listener fires on every token refresh
+    if (!appInitialized) {
+        appInitialized = true;
+        loadHistory();
+        resumeActiveJob();
+    }
 }
 
 function showSignedOut() {
+    appInitialized = false;
+    // Stop any active polling
+    if (currentPollInterval) {
+        clearInterval(currentPollInterval);
+        currentPollInterval = null;
+    }
+    resetGenerating();
+    localStorage.removeItem("munoai_active_job");
     document.getElementById("user-info").style.display = "none";
     document.getElementById("app").style.display = "none";
+    document.getElementById("app-tabs").style.display = "none";
     const signInEl = document.getElementById("sign-in");
     signInEl.style.display = "block";
     if (!signInEl.querySelector(".sign-in-btn")) {
@@ -111,9 +128,22 @@ async function apiFetch(path, options = {}) {
 
 // ── View Management ─────────────────────────────────────────────────
 
+let currentView = null;
+
 function showView(viewId) {
+    if (currentView === viewId) return;
+    currentView = viewId;
+
     document.querySelectorAll(".view").forEach(v => {
-        v.style.display = v.id === viewId ? "block" : "none";
+        if (v.id === viewId) {
+            v.style.display = "block";
+            v.classList.add("view-enter");
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => v.classList.remove("view-enter"));
+            });
+        } else {
+            v.style.display = "none";
+        }
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -154,8 +184,33 @@ function initSegmentGroup(groupId) {
         if (!seg) return;
         group.querySelectorAll(".segment").forEach(s => s.classList.remove("active"));
         seg.classList.add("active");
+        if (groupId === 'mode-segments') {
+            onModeChange(seg.dataset.value);
+        }
         updateCostEstimate();
     });
+}
+
+function onModeChange(mode) {
+    const lyricsGroup = document.getElementById('lyrics-group');
+    if (lyricsGroup) {
+        lyricsGroup.style.display = mode === 'vocals' ? 'block' : 'none';
+    }
+    // Hide duration for vocals (MiniMax determines length from lyrics)
+    const durationGroup = document.getElementById('duration-segments')?.closest('.option-group');
+    if (durationGroup) {
+        durationGroup.style.display = mode === 'vocals' ? 'none' : 'block';
+    }
+    // Hide variations for vocals (always 1)
+    const variationsField = document.getElementById('variations')?.closest('.field');
+    if (variationsField) {
+        variationsField.style.display = mode === 'vocals' ? 'none' : 'block';
+    }
+    // Hide quality for vocals (different model)
+    const qualityField = document.getElementById('quality')?.closest('.field');
+    if (qualityField) {
+        qualityField.style.display = mode === 'vocals' ? 'none' : 'block';
+    }
 }
 
 
@@ -177,21 +232,40 @@ let isGenerating = false;
 let lastGenerationParams = null;
 let costDebounceTimer = null;
 let elapsedInterval = null;
+let currentPipelineStep = null;
+let resultShown = false;
+let lastHistoryHash = '';
+let activeTab = 'create';
 
 function updateCostEstimate() {
     if (costDebounceTimer) clearTimeout(costDebounceTimer);
     costDebounceTimer = setTimeout(() => {
+        const mode = getActiveValue("mode-segments") || "instrumental";
         const duration = parseInt(getActiveValue("duration-segments") || "10");
-        const variations = parseInt(document.getElementById("variations")?.value || "1");
-        const quality = document.getElementById("quality")?.value || "large";
+        const variations = mode === 'vocals' ? 1 : parseInt(document.getElementById("variations")?.value || "1");
+        const enhance = document.getElementById("enhance")?.value === "true";
 
-        const perSecond = quality === "large" ? 0.032 : 0.02;
-        const gpuTime = duration * 1.5;
-        const cost = (perSecond * gpuTime * variations).toFixed(2);
+        let replicateCost;
+        let hwLabel;
+        if (mode === 'vocals') {
+            // MiniMax Music 2.5 — pricing is per-run, roughly ~$0.01-0.03
+            replicateCost = 0.02;
+            hwLabel = 'MiniMax vocals';
+        } else {
+            // Replicate MusicGen on A100 80GB: $0.0014/sec GPU time
+            const gpuSeconds = 15 + duration * 2.5;
+            replicateCost = gpuSeconds * 0.0014 * variations;
+            hwLabel = `${variations} \u00d7 ${duration}s on A100`;
+        }
+
+        // OpenRouter LLM calls: ~$0.003 for enhance + ~$0.003 for evaluate
+        const llmCost = (enhance ? 0.003 : 0) + (variations > 1 ? 0.004 : 0.003);
+
+        const total = replicateCost + llmCost;
 
         const el = document.getElementById("cost-estimate");
         if (el) {
-            el.textContent = `~$${cost} estimated (${variations} \u00d7 ${duration}s ${quality})`;
+            el.textContent = `~$${total.toFixed(3)} estimated (${hwLabel})`;
         }
     }, 300);
 }
@@ -202,16 +276,22 @@ async function submitGeneration() {
     const prompt = document.getElementById("prompt").value.trim();
     if (!prompt) return;
 
+    const music_mode = getActiveValue("mode-segments") || "instrumental";
+    const lyricsEl = document.getElementById("lyrics");
+    const lyrics = music_mode === 'vocals' && lyricsEl ? lyricsEl.value.trim() || null : null;
     const genre = getActiveValue("genre-pills") || undefined;
     const mood = getActiveValue("mood-pills") || undefined;
     const duration = parseInt(getActiveValue("duration-segments") || "10");
-    const num_variations = parseInt(document.getElementById("variations").value);
+    const num_variations = music_mode === 'vocals' ? 1 : parseInt(document.getElementById("variations").value);
     const model_quality = document.getElementById("quality").value;
     const enhance_prompt = document.getElementById("enhance").value === "true";
 
-    lastGenerationParams = { prompt, genre, mood, duration, num_variations, model_quality, enhance_prompt };
+    lastGenerationParams = { prompt, lyrics, music_mode, genre, mood, duration, num_variations, model_quality, enhance_prompt };
 
     isGenerating = true;
+    resultShown = false;
+    currentPipelineStep = null;
+    currentView = null;
     setButtonLoading(true);
     showView("view-generation");
     resetPipeline();
@@ -222,7 +302,7 @@ async function submitGeneration() {
     try {
         const data = await apiFetch("/api/generate", {
             method: "POST",
-            body: JSON.stringify({ prompt, genre, mood, duration, num_variations, model_quality, enhance_prompt }),
+            body: JSON.stringify({ prompt, lyrics, music_mode, genre, mood, duration, num_variations, model_quality, enhance_prompt }),
         });
         localStorage.setItem("munoai_active_job", data.job_id);
         pollJob(data.job_id);
@@ -239,10 +319,12 @@ async function submitGeneration() {
 function setButtonLoading(loading) {
     const btn = document.getElementById("submit-btn");
     const text = btn.querySelector(".btn-text");
+    const genInd = document.getElementById('gen-indicator');
 
     if (loading) {
         btn.disabled = true;
         if (text) text.textContent = "Generating...";
+        if (genInd) genInd.classList.add('active');
 
         let eq = btn.querySelector(".btn-eq");
         if (!eq) {
@@ -258,6 +340,7 @@ function setButtonLoading(loading) {
     } else {
         btn.disabled = false;
         if (text) text.textContent = "Generate Music";
+        if (genInd) genInd.classList.remove('active');
         const eq = btn.querySelector(".btn-eq");
         if (eq) eq.remove();
     }
@@ -309,7 +392,7 @@ function initEqualizerBars() {
 let pollStartTime = null;
 let pollRetryCount = 0;
 const MAX_POLL_RETRIES = 3;
-const MAX_POLL_DURATION = 180000; // 3 minutes
+const MAX_POLL_DURATION = 660000; // 11 minutes (MiniMax cold start can take 5+ min)
 
 function pollJob(jobId) {
     if (currentPollInterval) clearInterval(currentPollInterval);
@@ -335,10 +418,24 @@ function pollJob(jobId) {
                 clearInterval(currentPollInterval);
                 currentPollInterval = null;
                 localStorage.removeItem("munoai_active_job");
+                if (job.status === "complete") {
+                    localStorage.setItem("munoai_last_job", jobId);
+                }
                 resetGenerating();
                 loadHistory();
             }
         } catch (err) {
+            // If job not found (404) — server restarted, job is gone
+            if (err.message && err.message.includes("not found")) {
+                clearInterval(currentPollInterval);
+                currentPollInterval = null;
+                localStorage.removeItem("munoai_active_job");
+                showToast("Generation lost (server restarted). Please try again.", "error");
+                resetGenerating();
+                currentView = null;
+                showView("view-input");
+                return;
+            }
             pollRetryCount++;
             console.error(`Poll error (attempt ${pollRetryCount}/${MAX_POLL_RETRIES}):`, err);
             if (pollRetryCount >= MAX_POLL_RETRIES) {
@@ -347,6 +444,7 @@ function pollJob(jobId) {
                 localStorage.removeItem("munoai_active_job");
                 showToast("Lost connection. Please try again.", "error");
                 resetGenerating();
+                currentView = null;
                 showView("view-input");
             }
         }
@@ -363,6 +461,9 @@ function resumeActiveJob() {
     const activeJobId = localStorage.getItem("munoai_active_job");
     if (activeJobId) {
         isGenerating = true;
+        resultShown = false;
+        currentPipelineStep = null;
+        currentView = null;
         setButtonLoading(true);
         showView("view-generation");
         resetPipeline();
@@ -370,6 +471,27 @@ function resumeActiveJob() {
         startElapsedTimer();
         initEqualizerBars();
         pollJob(activeJobId);
+        return;
+    }
+
+    // Restore last completed result
+    const lastJobId = localStorage.getItem("munoai_last_job");
+    if (lastJobId) {
+        restoreLastResult(lastJobId);
+    }
+}
+
+async function restoreLastResult(jobId) {
+    try {
+        const job = await apiFetch(`/api/jobs/${jobId}`);
+        if (job.status === "complete" && job.result) {
+            resultShown = true;
+            showView("view-results");
+            showResult(job);
+        }
+    } catch {
+        // Job no longer in memory (server restarted) — that's ok, stay on input
+        localStorage.removeItem("munoai_last_job");
     }
 }
 
@@ -388,16 +510,22 @@ const STATUS_TO_STEP = {
 };
 
 function resetPipeline() {
+    currentPipelineStep = null;
     document.querySelectorAll("#pipeline .stage").forEach(s => {
         s.classList.remove("active", "completed");
     });
     document.getElementById("stage-enhance-detail").textContent = "";
-    document.getElementById("stage-generate-detail").textContent = "This usually takes 30\u201360 seconds";
+    const mode = getActiveValue("mode-segments") || "instrumental";
+    document.getElementById("stage-generate-detail").textContent =
+        mode === "vocals"
+            ? "Vocal generation takes 1\u20135 minutes (cold start may add time)"
+            : "This usually takes 30\u201360 seconds";
     document.getElementById("stage-evaluate-detail").textContent = "";
 }
 
 function updatePipelineStep(activeStep) {
-    if (!activeStep) return;
+    if (!activeStep || activeStep === currentPipelineStep) return;
+    currentPipelineStep = activeStep;
     const activeIdx = STEP_ORDER.indexOf(activeStep);
 
     document.querySelectorAll("#pipeline .stage").forEach(s => {
@@ -414,7 +542,7 @@ function updatePipelineStep(activeStep) {
 
 function updateJobUI(job) {
     const step = STATUS_TO_STEP[job.status];
-    updatePipelineStep(step);
+    if (step) updatePipelineStep(step);
 
     if (job.enhanced_prompt) {
         const detail = document.getElementById("stage-enhance-detail");
@@ -423,7 +551,9 @@ function updateJobUI(job) {
         }
     }
 
-    if (job.status === "complete" && job.result) {
+    if (job.status === "complete" && job.result && !resultShown) {
+        resultShown = true;
+        if (activeTab !== 'create') switchTab('create');
         showView("view-results");
         showResult(job);
         launchCelebration();
@@ -456,9 +586,21 @@ function showResult(job) {
         document.getElementById("enhanced-prompt-text").textContent = job.enhanced_prompt;
     }
 
-    // Audio
+    // Audio — try with crossOrigin for visualizer, fall back without if CORS blocks
     const audio = document.getElementById("best-audio");
+    const canvas = document.getElementById("audio-visualizer");
+    if (canvas) canvas.style.display = "block";
     audio.crossOrigin = "anonymous";
+    audio.onerror = () => {
+        if (audio.crossOrigin) {
+            console.warn("CORS blocked audio — retrying without crossOrigin (visualizer disabled)");
+            audio.crossOrigin = null;
+            audio.src = result.best.url;
+            audio.load();
+            const cvs = document.getElementById("audio-visualizer");
+            if (cvs) cvs.style.display = "none";
+        }
+    };
     audio.src = result.best.url;
     initMainPlayer();
 
@@ -520,6 +662,8 @@ function hideResults() {
     document.getElementById("alt-tabs").innerHTML = "";
     document.getElementById("alt-content").innerHTML = "";
     destroyMainPlayer();
+    resultShown = false;
+    currentView = null;
 }
 
 
@@ -614,19 +758,20 @@ function initMainPlayer() {
     mainPlayerInitialized = true;
 
     playBtn.onclick = () => {
-        if (!audioContext) {
+        // Only init audio context if CORS is enabled (needed for visualizer)
+        if (!audioContext && audio.crossOrigin) {
             initAudioContext(audio, canvas);
         }
 
         if (audio.paused) {
-            audioContext.resume();
+            if (audioContext) audioContext.resume();
             audio.play().catch(err => {
                 console.error("Playback failed:", err);
                 showToast("Playback failed. Try again.", "error");
             });
             playBtn.classList.add("playing");
             playBtn.innerHTML = PAUSE_SVG;
-            startVisualizer(canvas);
+            if (analyserNode) startVisualizer(canvas);
         } else {
             audio.pause();
             playBtn.classList.remove("playing");
@@ -774,7 +919,6 @@ function createMiniPlayer(url) {
 
     const audio = document.createElement("audio");
     audio.preload = "metadata";
-    audio.crossOrigin = "anonymous";
     audio.src = url;
 
     const playBtn = document.createElement("button");
@@ -957,6 +1101,12 @@ function regenerateWithSameParams() {
     if (!lastGenerationParams || isGenerating) return;
 
     document.getElementById("prompt").value = lastGenerationParams.prompt;
+    setActiveInGroup("mode-segments", lastGenerationParams.music_mode || "instrumental");
+    onModeChange(lastGenerationParams.music_mode || "instrumental");
+    if (lastGenerationParams.lyrics) {
+        const lyricsEl = document.getElementById("lyrics");
+        if (lyricsEl) lyricsEl.value = lastGenerationParams.lyrics;
+    }
     setActiveInGroup("genre-pills", lastGenerationParams.genre || "");
     setActiveInGroup("mood-pills", lastGenerationParams.mood || "");
     setActiveInGroup("duration-segments", String(lastGenerationParams.duration));
@@ -970,6 +1120,7 @@ function regenerateWithSameParams() {
 
 function newTrack() {
     hideResults();
+    localStorage.removeItem("munoai_last_job");
     showView("view-input");
 }
 
@@ -1002,61 +1153,82 @@ function showToast(message, type) {
 }
 
 
-// ── History ─────────────────────────────────────────────────────────
+// ── History / My Tracks ─────────────────────────────────────────────
 
 async function loadHistory() {
     try {
         const items = await apiFetch("/api/history");
-        const section = document.getElementById("history-section");
-        const container = document.getElementById("history-list");
+
+        // Hash check — skip DOM rebuild if data unchanged
+        const hash = JSON.stringify(items.map(i => `${i.prompt}|${i.status}|${i.score}|${i.created_at}|${i.result_url || ''}`));
+        if (hash === lastHistoryHash) return;
+        lastHistoryHash = hash;
+
+        const container = document.getElementById("tracks-list");
+        const emptyState = document.getElementById("tracks-empty");
+        const badge = document.getElementById("tracks-badge");
+        const countEl = document.getElementById("tracks-count");
         const suggestions = document.getElementById("suggestions");
 
         if (!items.length) {
-            section.style.display = "none";
+            container.innerHTML = "";
+            if (emptyState) emptyState.style.display = "block";
+            if (badge) badge.textContent = "";
+            if (countEl) countEl.textContent = "";
             if (suggestions) suggestions.style.display = "block";
             return;
         }
 
-        section.style.display = "block";
+        if (emptyState) emptyState.style.display = "none";
+        if (badge) badge.textContent = String(items.length);
+        if (countEl) countEl.textContent = `${items.length} track${items.length !== 1 ? 's' : ''}`;
         if (suggestions) suggestions.style.display = "none";
 
         container.innerHTML = "";
 
         items.forEach((item) => {
             const card = document.createElement("div");
-            card.className = "history-card";
+            card.className = "track-card";
+
+            const top = document.createElement("div");
+            top.className = "tc-top";
 
             const prompt = document.createElement("div");
-            prompt.className = "hc-prompt";
+            prompt.className = "tc-prompt";
             prompt.textContent = item.prompt;
-
-            const meta = document.createElement("div");
-            meta.className = "hc-meta";
+            top.appendChild(prompt);
 
             if (item.score != null) {
                 const scoreBadge = document.createElement("span");
                 const cls = item.score >= 7 ? "good" : item.score >= 5 ? "mid" : "low";
-                scoreBadge.className = "hc-score " + cls;
+                scoreBadge.className = "tc-score " + cls;
                 scoreBadge.textContent = item.score + "/10";
-                meta.appendChild(scoreBadge);
+                top.appendChild(scoreBadge);
             }
 
-            const statusSpan = document.createElement("span");
-            statusSpan.className = item.status === "complete" ? "status-complete" :
-                                   item.status === "failed" ? "status-failed" : "";
-            statusSpan.textContent = item.status;
-            meta.appendChild(statusSpan);
+            const meta = document.createElement("div");
+            meta.className = "tc-meta";
 
-            const date = document.createTextNode(" \u00b7 " + new Date(item.created_at).toLocaleString());
-            meta.appendChild(date);
+            const statusEl = document.createElement("span");
+            statusEl.className = "tc-status";
+            const dot = document.createElement("span");
+            const statusClass = item.status === "complete" ? "complete" : item.status === "failed" ? "failed" : "pending";
+            dot.className = "tc-status-dot " + statusClass;
+            statusEl.appendChild(dot);
+            const statusLabel = item.status === "complete" ? "Complete" : item.status === "failed" ? "Failed" : "Processing";
+            statusEl.appendChild(document.createTextNode(statusLabel));
+            meta.appendChild(statusEl);
 
-            card.append(prompt, meta);
+            meta.appendChild(document.createTextNode(" \u00b7 " + formatDate(item.created_at)));
+
+            card.append(top, meta);
 
             if (item.result_url) {
-                const expanded = document.createElement("div");
-                expanded.className = "hc-expanded";
-                expanded.appendChild(createMiniPlayer(item.result_url));
-                card.appendChild(expanded);
+                card.setAttribute('data-clickable', '');
+                const playerArea = document.createElement("div");
+                playerArea.className = "tc-player";
+                playerArea.appendChild(createMiniPlayer(item.result_url));
+                card.appendChild(playerArea);
                 card.onclick = () => card.classList.toggle("expanded");
             }
 
@@ -1067,16 +1239,74 @@ async function loadHistory() {
     }
 }
 
+function formatDate(dateStr) {
+    const d = new Date(dateStr.endsWith('Z') ? dateStr : dateStr + 'Z');
+    const now = new Date();
+    const diffMs = now - d;
+    const diffMin = Math.floor(diffMs / 60000);
+    const diffHr = Math.floor(diffMs / 3600000);
+    const diffDay = Math.floor(diffMs / 86400000);
+
+    if (diffMin < 1) return "just now";
+    if (diffMin < 60) return `${diffMin}m ago`;
+    if (diffHr < 24) return `${diffHr}h ago`;
+    if (diffDay < 7) return `${diffDay}d ago`;
+    return d.toLocaleDateString();
+}
+
+
+// ── Tab Navigation ──────────────────────────────────────────────────
+
+function switchTab(tab) {
+    if (tab === activeTab) return;
+    activeTab = tab;
+
+    document.querySelectorAll('.app-tab').forEach(t => {
+        t.classList.toggle('active', t.dataset.tab === tab);
+    });
+
+    document.getElementById('tab-create').style.display = tab === 'create' ? 'block' : 'none';
+    document.getElementById('tab-tracks').style.display = tab === 'tracks' ? 'block' : 'none';
+
+    if (tab === 'tracks') {
+        loadHistory();
+    }
+}
+
+function initTabs() {
+    document.querySelectorAll('.app-tab').forEach(tab => {
+        tab.addEventListener('click', () => switchTab(tab.dataset.tab));
+    });
+
+    document.getElementById('create-first-btn')?.addEventListener('click', () => {
+        switchTab('create');
+        document.getElementById('prompt')?.focus();
+    });
+}
+
 
 // ── Init ────────────────────────────────────────────────────────────
 
 document.addEventListener("DOMContentLoaded", () => {
     initClerk();
 
+    // Tabs
+    initTabs();
+
     // Pill & segment groups
     initPillGroup("genre-pills");
     initPillGroup("mood-pills");
     initSegmentGroup("duration-segments");
+    initSegmentGroup("mode-segments");
+
+    // Lyrics counter
+    document.getElementById("lyrics")?.addEventListener("input", () => {
+        const textarea = document.getElementById("lyrics");
+        const counter = document.getElementById("lyrics-counter");
+        if (textarea && counter) {
+            counter.textContent = `${textarea.value.length} / 3500`;
+        }
+    });
 
     // Character counter
     document.getElementById("prompt")?.addEventListener("input", updateCharCounter);
@@ -1108,6 +1338,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Advanced settings change -> update cost
     document.getElementById("variations")?.addEventListener("change", updateCostEstimate);
     document.getElementById("quality")?.addEventListener("change", updateCostEstimate);
+    document.getElementById("enhance")?.addEventListener("change", updateCostEstimate);
 
     // Result actions
     document.getElementById("download-best-btn")?.addEventListener("click", downloadBestAudio);

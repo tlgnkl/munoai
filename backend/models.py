@@ -13,6 +13,7 @@ MOODS = Literal[
     "happy", "sad", "relaxing", "energetic",
     "dark", "uplifting", "mysterious", "romantic",
 ]
+MUSIC_MODES = Literal["instrumental", "vocals"]
 
 
 class JobStatus(str, Enum):
@@ -29,6 +30,8 @@ MODEL_QUALITY = Literal["large", "medium"]
 
 class GenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1000)
+    lyrics: Optional[str] = Field(default=None, max_length=3500)
+    music_mode: MUSIC_MODES = "instrumental"
     duration: int = Field(default=10, ge=5, le=30)
     genre: Optional[GENRES] = None
     mood: Optional[MOODS] = None
@@ -70,6 +73,7 @@ class HistoryItem(BaseModel):
     prompt: str
     status: JobStatus
     result_url: Optional[str] = None
+    score: Optional[float] = None
     created_at: datetime
 
 

@@ -57,6 +57,51 @@ async def generate_music(
     return url
 
 
+async def generate_music_minimax(
+    prompt: str,
+    lyrics: str,
+) -> str:
+    """Generate a song with vocals via MiniMax Music 2.5 on Replicate."""
+    client = _get_client()
+    try:
+        output = await asyncio.wait_for(
+            client.async_run(
+                "minimax/music-2.5",
+                input={
+                    "prompt": prompt,
+                    "lyrics": lyrics,
+                    "audio_format": "mp3",
+                    "sample_rate": 44100,
+                    "bitrate": 256000,
+                },
+            ),
+            timeout=600,  # MiniMax cold start can take 5+ minutes
+        )
+        url = str(output)
+        logger.info("Generated vocal track (MiniMax): %s", url)
+        return url
+    except asyncio.TimeoutError:
+        logger.error("MiniMax generation timed out after 600s")
+        return ""
+
+
+async def generate_vocal_variations(
+    prompt: str,
+    lyrics: str,
+    num_variations: int = 1,
+) -> list[dict]:
+    """Generate vocal track variations. MiniMax has no temp/top_k knobs,
+    so we vary the style prompt slightly for multiple variations."""
+    # For vocals, always generate 1 variation (model is deterministic with same lyrics)
+    try:
+        url = await generate_music_minimax(prompt=prompt, lyrics=lyrics)
+        if url:
+            return [{"url": url, "params": {"model": "minimax-music-2.5", "type": "vocals"}}]
+    except Exception as e:
+        logger.error("Vocal generation failed: %s", e)
+    return []
+
+
 async def generate_variations(
     prompt: str,
     duration: int = 10,

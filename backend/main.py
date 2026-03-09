@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import get_settings
+from backend.db import init_db
 from backend.middleware.auth import get_current_user
 from backend.models import (
     GenerateRequest,
@@ -17,9 +18,9 @@ from backend.models import (
     JobStatus,
 )
 from backend.services import job_manager
-from backend.services.enhancer import enhance_prompt
+from backend.services.enhancer import enhance_prompt, enhance_vocals_prompt
 from backend.services.evaluator import evaluate_variations
-from backend.services.replicate_service import generate_variations
+from backend.services.replicate_service import generate_variations, generate_vocal_variations
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ _background_tasks: set[asyncio.Task] = set()
 
 @app.on_event("startup")
 async def startup_cleanup_task():
+    init_db()
+
     async def cleanup_loop():
         while True:
             await asyncio.sleep(600)  # every 10 minutes
@@ -68,28 +71,47 @@ async def run_pipeline(job_id: str) -> None:
         num_variations = job.get("num_variations", 1)
         model_quality = job.get("model_quality", "large")
         do_enhance = job.get("enhance_prompt", True)
+        music_mode = job.get("music_mode", "instrumental")
 
-        # Step 1: Enhance prompt (skippable)
-        if do_enhance:
+        if music_mode == "vocals":
+            # ── Vocals pipeline (MiniMax Music 2.5) ──
             job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
-            enhanced = await enhance_prompt(
+            style_prompt, final_lyrics = await enhance_vocals_prompt(
                 user_prompt=job["prompt"],
+                lyrics=job.get("lyrics"),
                 genre=job["genre"],
                 mood=job["mood"],
                 duration=job["duration"],
             )
+            enhanced = f"{style_prompt}\n---\n{final_lyrics[:80]}..."
             job_manager.update_job(job_id, enhanced_prompt=enhanced)
-        else:
-            enhanced = job["prompt"]
 
-        # Step 2: Generate
-        job_manager.update_job(job_id, status=JobStatus.GENERATING)
-        variations = await generate_variations(
-            prompt=enhanced,
-            duration=job["duration"],
-            num_variations=num_variations,
-            model_quality=model_quality,
-        )
+            job_manager.update_job(job_id, status=JobStatus.GENERATING)
+            variations = await generate_vocal_variations(
+                prompt=style_prompt,
+                lyrics=final_lyrics,
+            )
+        else:
+            # ── Instrumental pipeline (MusicGen) ──
+            if do_enhance:
+                job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+                enhanced = await enhance_prompt(
+                    user_prompt=job["prompt"],
+                    genre=job["genre"],
+                    mood=job["mood"],
+                    duration=job["duration"],
+                )
+                job_manager.update_job(job_id, enhanced_prompt=enhanced)
+            else:
+                enhanced = job["prompt"]
+
+            job_manager.update_job(job_id, status=JobStatus.GENERATING)
+            variations = await generate_variations(
+                prompt=enhanced,
+                duration=job["duration"],
+                num_variations=num_variations,
+                model_quality=model_quality,
+            )
 
         if not variations:
             raise RuntimeError("All music generation attempts failed")
@@ -161,6 +183,8 @@ async def generate(
         num_variations=req.num_variations,
         model_quality=req.model_quality,
         enhance_prompt=req.enhance_prompt,
+        music_mode=req.music_mode,
+        lyrics=req.lyrics,
     )
     _launch_pipeline(job_id)
     return job_manager.get_job(job_id)

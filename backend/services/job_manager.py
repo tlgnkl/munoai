@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from backend.db import get_user_history, save_job
 from backend.models import (
     GenerationResult,
     HistoryItem,
@@ -22,12 +23,16 @@ def create_job(
     num_variations: int = 1,
     model_quality: str = "large",
     enhance_prompt: bool = True,
+    music_mode: str = "instrumental",
+    lyrics: Optional[str] = None,
 ) -> str:
     job_id = uuid.uuid4().hex[:12]
     _jobs[job_id] = {
         "job_id": job_id,
         "user_id": user_id,
         "prompt": prompt,
+        "lyrics": lyrics,
+        "music_mode": music_mode,
         "duration": duration,
         "genre": genre,
         "mood": mood,
@@ -72,6 +77,10 @@ def job_belongs_to_user(job_id: str, user_id: str) -> bool:
 def update_job(job_id: str, **kwargs) -> None:
     if job_id in _jobs:
         _jobs[job_id].update(kwargs)
+        # Persist to SQLite when job reaches terminal state
+        status = _jobs[job_id].get("status")
+        if status in (JobStatus.COMPLETE, JobStatus.FAILED):
+            save_job(_jobs[job_id])
 
 
 def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
@@ -89,20 +98,38 @@ def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
 
 
 def get_user_jobs(user_id: str) -> list[HistoryItem]:
-    items = []
+    """Merge active in-memory jobs with persisted SQLite history."""
+    # Active jobs from memory (not yet completed or recently completed)
+    memory_items: dict[str, HistoryItem] = {}
     for job in _jobs.values():
         if job["user_id"] == user_id:
             result_url = None
+            score = None
             if job["result"] and isinstance(job["result"], GenerationResult):
                 result_url = job["result"].best.url
-            items.append(
-                HistoryItem(
-                    job_id=job["job_id"],
-                    prompt=job["prompt"],
-                    status=job["status"],
-                    result_url=result_url,
-                    created_at=job["created_at"],
-                )
+                score = job["result"].best.score
+            memory_items[job["job_id"]] = HistoryItem(
+                job_id=job["job_id"],
+                prompt=job["prompt"],
+                status=job["status"],
+                result_url=result_url,
+                score=score,
+                created_at=job["created_at"],
             )
+
+    # Persisted history from SQLite
+    db_rows = get_user_history(user_id)
+    for row in db_rows:
+        if row["job_id"] not in memory_items:
+            memory_items[row["job_id"]] = HistoryItem(
+                job_id=row["job_id"],
+                prompt=row["prompt"],
+                status=row["status"],
+                result_url=row.get("result_url"),
+                score=row.get("score"),
+                created_at=row["created_at"],
+            )
+
+    items = list(memory_items.values())
     items.sort(key=lambda x: x.created_at, reverse=True)
     return items

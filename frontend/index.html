@@ -49,7 +49,15 @@
             </div>
         </nav>
 
+        <div id="app-tabs" class="app-tabs" style="display:none">
+            <div class="app-tabs-inner">
+                <button class="app-tab active" data-tab="create">Create<span id="gen-indicator" class="gen-indicator"></span></button>
+                <button class="app-tab" data-tab="tracks">My Tracks<span id="tracks-badge" class="tab-badge"></span></button>
+            </div>
+        </div>
+
         <main id="app" style="display:none">
+            <div id="tab-create" class="tab-content">
             <!-- VIEW: Input -->
             <section id="view-input" class="view">
                 <div class="hero">
@@ -71,6 +79,24 @@
                 </div>
 
                 <div class="options">
+                    <div class="option-group">
+                        <span class="option-label">Mode</span>
+                        <div class="segment-group" id="mode-segments">
+                            <button type="button" class="segment active" data-value="instrumental">Instrumental</button>
+                            <button type="button" class="segment" data-value="vocals">With Vocals</button>
+                        </div>
+                    </div>
+
+                    <div id="lyrics-group" class="option-group" style="display:none">
+                        <span class="option-label">Lyrics <span class="option-hint">(optional — AI writes them if empty)</span></span>
+                        <div class="lyrics-card">
+                            <textarea id="lyrics" rows="5" maxlength="3500" placeholder="[Verse]&#10;Write your lyrics here...&#10;&#10;[Chorus]&#10;Or leave empty and AI will write them for you"></textarea>
+                            <div class="lyrics-footer">
+                                <span id="lyrics-counter" class="char-counter">0 / 3500</span>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="option-group">
                         <span class="option-label">Genre</span>
                         <div class="pill-group" id="genre-pills">
@@ -181,7 +207,10 @@
                         <h2 class="result-title">Your track is ready</h2>
                         <p id="best-reasoning" class="result-sub"></p>
                     </div>
-                    <span id="best-score"></span>
+                    <div class="score-block">
+                        <span id="best-score"></span>
+                        <span class="score-label">Quality estimate</span>
+                    </div>
                 </div>
 
                 <div id="enhanced-prompt-area" class="enhanced-area" style="display:none">
@@ -204,7 +233,7 @@
                         <span class="player-time" id="player-time">0:00 / 0:00</span>
                     </div>
                 </div>
-                <audio id="best-audio" preload="metadata" crossorigin="anonymous"></audio>
+                <audio id="best-audio" preload="metadata"></audio>
 
                 <div id="alternatives-area" style="display:none">
                     <div class="alt-tabs" id="alt-tabs"></div>
@@ -220,12 +249,22 @@
                     <button type="button" class="btn-ghost" id="new-track-btn">New Track</button>
                 </div>
             </section>
+            </div>
 
-            <!-- History -->
-            <section id="history-section" class="history-section" style="display:none">
-                <h3 class="section-title">History</h3>
-                <div id="history-list" class="history-grid"></div>
-            </section>
+            <div id="tab-tracks" class="tab-content" style="display:none">
+                <section class="tracks-view">
+                    <div class="tracks-header">
+                        <h2 class="tracks-title">My Tracks</h2>
+                        <span id="tracks-count" class="tracks-count"></span>
+                    </div>
+                    <div id="tracks-list" class="tracks-grid"></div>
+                    <div id="tracks-empty" class="tracks-empty" style="display:none">
+                        <p class="empty-text">No tracks yet</p>
+                        <p class="empty-sub">Create your first AI-generated track</p>
+                        <button type="button" class="btn-primary" id="create-first-btn">Create Track</button>
+                    </div>
+                </section>
+            </div>
         </main>
     </div>
 

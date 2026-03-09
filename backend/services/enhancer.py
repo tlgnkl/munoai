@@ -38,6 +38,84 @@ Rules:
 """
 
 
+VOCALS_SYSTEM_PROMPT = """\
+You are a songwriter and music producer. Your job is to prepare a style description \
+and structured lyrics for MiniMax Music AI, which generates songs with vocals.
+
+You will receive a user's song description and optionally their draft lyrics.
+
+Output format — respond with EXACTLY two sections separated by a blank line:
+1. First line: STYLE: followed by a concise style description (genre, tempo, vocal style, \
+instrumentation, mood — max 200 chars)
+2. Then a blank line, then LYRICS: on its own line, then the structured lyrics using tags:
+   [Intro], [Verse], [Chorus], [Bridge], [Outro]
+
+Rules:
+- If the user provides lyrics, format them with proper section tags and fix obvious issues
+- If no lyrics provided, write original lyrics that match the described theme/mood/genre
+- Match the language of the user's input (if Russian, write in Russian etc.)
+- Keep lyrics under 3000 characters total
+- For short songs (5-10s): just [Verse] or [Chorus] — 4-8 lines
+- For medium songs (10-20s): [Verse] + [Chorus] — 8-16 lines
+- For longer songs (20-30s): [Verse] + [Chorus] + [Verse] or add [Bridge]
+- Output ONLY the two sections — no explanations\
+"""
+
+
+async def enhance_vocals_prompt(
+    user_prompt: str,
+    lyrics: Optional[str] = None,
+    genre: Optional[str] = None,
+    mood: Optional[str] = None,
+    duration: int = 10,
+) -> tuple[str, str]:
+    """Enhance prompt for vocal generation. Returns (style_prompt, lyrics)."""
+    settings = get_settings()
+
+    user_message = f"Song description: {user_prompt}"
+    if genre:
+        user_message += f"\nGenre: {genre}"
+    if mood:
+        user_message += f"\nMood: {mood}"
+    user_message += f"\nTarget duration: {duration} seconds"
+    if lyrics:
+        user_message += f"\n\nUser's draft lyrics:\n{lyrics}"
+    else:
+        user_message += "\n\nNo lyrics provided — please write original lyrics."
+
+    try:
+        client = _get_client()
+        response = await client.chat.completions.create(
+            model=settings.openrouter_model,
+            max_tokens=800,
+            messages=[
+                {"role": "system", "content": VOCALS_SYSTEM_PROMPT},
+                {"role": "user", "content": user_message},
+            ],
+        )
+        text = response.choices[0].message.content.strip()
+
+        # Parse STYLE: and LYRICS: sections
+        style_prompt = user_prompt
+        final_lyrics = lyrics or ""
+
+        if "STYLE:" in text:
+            style_line = text.split("STYLE:")[1].split("\n")[0].strip()
+            style_prompt = style_line
+
+        if "LYRICS:" in text:
+            lyrics_part = text.split("LYRICS:")[1].strip()
+            final_lyrics = lyrics_part
+
+        logger.info("Vocals enhanced: style=%s, lyrics=%d chars",
+                     style_prompt[:60], len(final_lyrics))
+        return style_prompt, final_lyrics
+    except Exception as e:
+        logger.warning("Vocals enhancement failed: %s", e)
+        default_lyrics = lyrics or f"[Verse]\n{user_prompt}"
+        return user_prompt, default_lyrics
+
+
 async def enhance_prompt(
     user_prompt: str,
     genre: Optional[str] = None,
