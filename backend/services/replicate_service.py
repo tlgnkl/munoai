@@ -11,7 +11,7 @@ _client: replicate_sdk.Client | None = None
 
 MODEL_VERSION_MAP = {
     "large": "stereo-large",
-    "medium": "stereo-medium",
+    "medium": "large",
 }
 
 

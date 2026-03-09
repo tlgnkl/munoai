@@ -4,27 +4,26 @@ let clerkInstance = null;
 
 async function initClerk() {
     try {
-        const config = await fetch('/api/config').then(r => r.json());
+        const config = await fetch("/api/config").then(r => r.json());
         const pk = config.clerk_publishable_key;
         if (!pk) {
-            console.error('No Clerk publishable key configured');
+            console.error("No Clerk publishable key configured");
             hideSkeleton();
             return;
         }
 
         await new Promise((resolve, reject) => {
-            const script = document.createElement('script');
-            script.src = 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@latest/dist/clerk.browser.js';
-            script.setAttribute('data-clerk-publishable-key', pk);
-            script.crossOrigin = 'anonymous';
+            const script = document.createElement("script");
+            script.src = "https://cdn.jsdelivr.net/npm/@clerk/clerk-js@latest/dist/clerk.browser.js";
+            script.setAttribute("data-clerk-publishable-key", pk);
+            script.crossOrigin = "anonymous";
             script.onload = resolve;
-            script.onerror = () => reject(new Error('Failed to load Clerk JS'));
+            script.onerror = () => reject(new Error("Failed to load Clerk JS"));
             document.head.appendChild(script);
         });
 
         clerkInstance = window.Clerk;
         if (!clerkInstance) {
-            console.error('Clerk not available');
             hideSkeleton();
             return;
         }
@@ -39,44 +38,41 @@ async function initClerk() {
         }
 
         clerkInstance.addListener(({ user }) => {
-            if (user) {
-                showSignedIn();
-            } else {
-                showSignedOut();
-            }
+            if (user) showSignedIn();
+            else showSignedOut();
         });
     } catch (err) {
-        console.error('Failed to initialize Clerk:', err);
+        console.error("Failed to initialize Clerk:", err);
         hideSkeleton();
     }
 }
 
 function hideSkeleton() {
-    document.getElementById('loading-skeleton').style.display = 'none';
-    document.getElementById('main-container').style.display = 'block';
+    document.getElementById("loading-skeleton").style.display = "none";
+    document.getElementById("main-container").style.display = "block";
 }
 
 function showSignedIn() {
-    document.getElementById('sign-in').style.display = 'none';
-    document.getElementById('user-info').style.display = 'flex';
-    document.getElementById('user-name').textContent =
+    document.getElementById("sign-in").style.display = "none";
+    document.getElementById("user-info").style.display = "flex";
+    document.getElementById("user-name").textContent =
         clerkInstance.user?.primaryEmailAddress?.emailAddress ||
         clerkInstance.user?.firstName ||
-        'User';
-    document.getElementById('app').style.display = 'block';
+        "User";
+    document.getElementById("app").style.display = "block";
     loadHistory();
     resumeActiveJob();
 }
 
 function showSignedOut() {
-    document.getElementById('user-info').style.display = 'none';
-    document.getElementById('app').style.display = 'none';
-    const signInEl = document.getElementById('sign-in');
-    signInEl.style.display = 'block';
-    if (!signInEl.querySelector('.sign-in-btn')) {
-        const btn = document.createElement('button');
-        btn.textContent = 'Sign In';
-        btn.className = 'sign-in-btn';
+    document.getElementById("user-info").style.display = "none";
+    document.getElementById("app").style.display = "none";
+    const signInEl = document.getElementById("sign-in");
+    signInEl.style.display = "block";
+    if (!signInEl.querySelector(".sign-in-btn")) {
+        const btn = document.createElement("button");
+        btn.textContent = "Sign In";
+        btn.className = "sign-in-btn";
         btn.onclick = () => clerkInstance.redirectToSignIn({ redirectUrl: window.location.href });
         signInEl.appendChild(btn);
     }
@@ -92,14 +88,14 @@ async function handleSignOut() {
 async function apiFetch(path, options = {}) {
     const token = await clerkInstance.session?.getToken();
     if (!token) {
-        throw new Error('Not authenticated');
+        throw new Error("Not authenticated");
     }
 
     const resp = await fetch(path, {
         ...options,
         headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`,
             ...(options.headers || {}),
         },
     });
@@ -113,67 +109,127 @@ async function apiFetch(path, options = {}) {
 }
 
 
+// ── View Management ─────────────────────────────────────────────────
+
+function showView(viewId) {
+    document.querySelectorAll(".view").forEach(v => {
+        v.style.display = v.id === viewId ? "block" : "none";
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+
+// ── Pill & Segment Logic ────────────────────────────────────────────
+
+function getActiveValue(groupId) {
+    const active = document.querySelector(`#${groupId} .active`);
+    return active ? active.dataset.value : "";
+}
+
+function setActiveInGroup(groupId, value) {
+    const group = document.getElementById(groupId);
+    if (!group) return;
+    const selector = group.querySelector(".pill") ? ".pill" : ".segment";
+    group.querySelectorAll(selector).forEach(el => {
+        el.classList.toggle("active", el.dataset.value === value);
+    });
+}
+
+function initPillGroup(groupId) {
+    const group = document.getElementById(groupId);
+    if (!group) return;
+    group.addEventListener("click", (e) => {
+        const pill = e.target.closest(".pill");
+        if (!pill) return;
+        group.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
+        pill.classList.add("active");
+    });
+}
+
+function initSegmentGroup(groupId) {
+    const group = document.getElementById(groupId);
+    if (!group) return;
+    group.addEventListener("click", (e) => {
+        const seg = e.target.closest(".segment");
+        if (!seg) return;
+        group.querySelectorAll(".segment").forEach(s => s.classList.remove("active"));
+        seg.classList.add("active");
+        updateCostEstimate();
+    });
+}
+
+
+// ── Modal ───────────────────────────────────────────────────────────
+
+function openModal() {
+    document.getElementById("settings-modal").style.display = "flex";
+}
+
+function closeModal() {
+    document.getElementById("settings-modal").style.display = "none";
+}
+
+
 // ── Generate ────────────────────────────────────────────────────────
 
 let currentPollInterval = null;
 let isGenerating = false;
 let lastGenerationParams = null;
 let costDebounceTimer = null;
+let elapsedInterval = null;
 
 function updateCostEstimate() {
     if (costDebounceTimer) clearTimeout(costDebounceTimer);
     costDebounceTimer = setTimeout(() => {
-        const duration = parseInt(document.getElementById('duration')?.value || '10');
-        const variations = parseInt(document.getElementById('variations')?.value || '1');
-        const quality = document.getElementById('quality')?.value || 'large';
+        const duration = parseInt(getActiveValue("duration-segments") || "10");
+        const variations = parseInt(document.getElementById("variations")?.value || "1");
+        const quality = document.getElementById("quality")?.value || "large";
 
-        const perSecond = quality === 'large' ? 0.032 : 0.02;
+        const perSecond = quality === "large" ? 0.032 : 0.02;
         const gpuTime = duration * 1.5;
         const cost = (perSecond * gpuTime * variations).toFixed(2);
 
-        const el = document.getElementById('cost-estimate');
+        const el = document.getElementById("cost-estimate");
         if (el) {
-            el.textContent = `Est. cost: ~$${cost} (${variations} x ${duration}s ${quality})`;
+            el.textContent = `~$${cost} estimated (${variations} \u00d7 ${duration}s ${quality})`;
         }
     }, 300);
 }
 
-async function submitGeneration(event) {
-    event.preventDefault();
+async function submitGeneration() {
     if (isGenerating) return;
 
-    const prompt = document.getElementById('prompt').value.trim();
+    const prompt = document.getElementById("prompt").value.trim();
     if (!prompt) return;
 
-    const genre = document.getElementById('genre').value || undefined;
-    const mood = document.getElementById('mood').value || undefined;
-    const duration = parseInt(document.getElementById('duration').value);
-    const num_variations = parseInt(document.getElementById('variations').value);
-    const model_quality = document.getElementById('quality').value;
-    const enhance_prompt = document.getElementById('enhance').value === 'true';
+    const genre = getActiveValue("genre-pills") || undefined;
+    const mood = getActiveValue("mood-pills") || undefined;
+    const duration = parseInt(getActiveValue("duration-segments") || "10");
+    const num_variations = parseInt(document.getElementById("variations").value);
+    const model_quality = document.getElementById("quality").value;
+    const enhance_prompt = document.getElementById("enhance").value === "true";
 
     lastGenerationParams = { prompt, genre, mood, duration, num_variations, model_quality, enhance_prompt };
 
     isGenerating = true;
     setButtonLoading(true);
-
-    showStatusSection();
-    resetProgressSteps();
-    updateProgressStep('enhance');
-    updateStatus('pending', 'Submitting request...');
-    hideResult();
-    hideError();
+    showView("view-generation");
+    resetPipeline();
+    updatePipelineStep("enhance");
+    startElapsedTimer();
+    initEqualizerBars();
 
     try {
-        const data = await apiFetch('/api/generate', {
-            method: 'POST',
+        const data = await apiFetch("/api/generate", {
+            method: "POST",
             body: JSON.stringify({ prompt, genre, mood, duration, num_variations, model_quality, enhance_prompt }),
         });
-        localStorage.setItem('munoai_active_job', data.job_id);
+        localStorage.setItem("munoai_active_job", data.job_id);
         pollJob(data.job_id);
     } catch (err) {
-        showToast(err.message, 'error');
-        resetSubmitButton();
+        showToast(err.message, "error");
+        resetGenerating();
+        showView("view-input");
     }
 }
 
@@ -181,31 +237,69 @@ async function submitGeneration(event) {
 // ── Button Loading State ────────────────────────────────────────────
 
 function setButtonLoading(loading) {
-    const submitBtn = document.getElementById('submit-btn');
-    const btnText = submitBtn.querySelector('.btn-text');
+    const btn = document.getElementById("submit-btn");
+    const text = btn.querySelector(".btn-text");
 
     if (loading) {
-        submitBtn.disabled = true;
-        if (btnText) btnText.textContent = 'Generating...';
+        btn.disabled = true;
+        if (text) text.textContent = "Generating...";
 
-        // Add equalizer bars
-        let eqContainer = submitBtn.querySelector('.btn-eq-container');
-        if (!eqContainer) {
-            eqContainer = document.createElement('span');
-            eqContainer.className = 'btn-eq-container';
+        let eq = btn.querySelector(".btn-eq");
+        if (!eq) {
+            eq = document.createElement("span");
+            eq.className = "btn-eq";
             for (let i = 0; i < 5; i++) {
-                const bar = document.createElement('span');
-                bar.className = 'btn-eq-bar';
-                eqContainer.appendChild(bar);
+                const bar = document.createElement("span");
+                bar.className = "btn-eq-bar";
+                eq.appendChild(bar);
             }
-            submitBtn.insertBefore(eqContainer, btnText);
+            btn.insertBefore(eq, text);
         }
     } else {
-        submitBtn.disabled = false;
-        if (btnText) btnText.textContent = 'Generate Music';
+        btn.disabled = false;
+        if (text) text.textContent = "Generate Music";
+        const eq = btn.querySelector(".btn-eq");
+        if (eq) eq.remove();
+    }
+}
 
-        const eqContainer = submitBtn.querySelector('.btn-eq-container');
-        if (eqContainer) eqContainer.remove();
+
+// ── Elapsed Timer ───────────────────────────────────────────────────
+
+function startElapsedTimer() {
+    const el = document.getElementById("elapsed-time");
+    const start = Date.now();
+    if (elapsedInterval) clearInterval(elapsedInterval);
+    el.textContent = "0:00";
+    elapsedInterval = setInterval(() => {
+        const secs = Math.floor((Date.now() - start) / 1000);
+        const m = Math.floor(secs / 60);
+        const s = secs % 60;
+        el.textContent = m + ":" + String(s).padStart(2, "0");
+    }, 1000);
+}
+
+function stopElapsedTimer() {
+    if (elapsedInterval) {
+        clearInterval(elapsedInterval);
+        elapsedInterval = null;
+    }
+}
+
+
+// ── Equalizer Bars ──────────────────────────────────────────────────
+
+function initEqualizerBars() {
+    const container = document.getElementById("eq-bars");
+    container.innerHTML = "";
+    for (let i = 0; i < 32; i++) {
+        const bar = document.createElement("div");
+        bar.className = "eq-bar";
+        bar.style.setProperty("--dl", `${(Math.random() * 0.5).toFixed(2)}s`);
+        bar.style.setProperty("--d", `${(0.5 + Math.random() * 0.6).toFixed(2)}s`);
+        bar.style.setProperty("--mn", `${3 + Math.random() * 6}px`);
+        bar.style.setProperty("--mx", `${25 + Math.random() * 50}px`);
+        container.appendChild(bar);
     }
 }
 
@@ -226,8 +320,9 @@ function pollJob(jobId) {
         if (Date.now() - pollStartTime > MAX_POLL_DURATION) {
             clearInterval(currentPollInterval);
             currentPollInterval = null;
-            showToast('Taking longer than expected. Please check back.', 'info');
-            resetSubmitButton();
+            showToast("Taking longer than expected. Please check back.", "info");
+            resetGenerating();
+            showView("view-input");
             return;
         }
 
@@ -236,11 +331,11 @@ function pollJob(jobId) {
             pollRetryCount = 0;
             updateJobUI(job);
 
-            if (job.status === 'complete' || job.status === 'failed') {
+            if (job.status === "complete" || job.status === "failed") {
                 clearInterval(currentPollInterval);
                 currentPollInterval = null;
-                localStorage.removeItem('munoai_active_job');
-                resetSubmitButton();
+                localStorage.removeItem("munoai_active_job");
+                resetGenerating();
                 loadHistory();
             }
         } catch (err) {
@@ -249,251 +344,182 @@ function pollJob(jobId) {
             if (pollRetryCount >= MAX_POLL_RETRIES) {
                 clearInterval(currentPollInterval);
                 currentPollInterval = null;
-                localStorage.removeItem('munoai_active_job');
-                showToast('Lost connection. Please try again.', 'error');
-                resetSubmitButton();
+                localStorage.removeItem("munoai_active_job");
+                showToast("Lost connection. Please try again.", "error");
+                resetGenerating();
+                showView("view-input");
             }
         }
     }, 1000);
 }
 
-function resetSubmitButton() {
+function resetGenerating() {
     isGenerating = false;
     setButtonLoading(false);
-    hideGenerationVisualizer();
+    stopElapsedTimer();
 }
 
 function resumeActiveJob() {
-    const activeJobId = localStorage.getItem('munoai_active_job');
+    const activeJobId = localStorage.getItem("munoai_active_job");
     if (activeJobId) {
         isGenerating = true;
         setButtonLoading(true);
-        showStatusSection();
-        updateStatus('pending', 'Resuming...');
+        showView("view-generation");
+        resetPipeline();
+        updatePipelineStep("enhance");
+        startElapsedTimer();
+        initEqualizerBars();
         pollJob(activeJobId);
     }
 }
 
-const STATUS_LABELS = {
-    pending: 'Queued...',
-    enhancing_prompt: 'Enhancing prompt with AI...',
-    generating: 'Generating music variations (this takes 30-60s)...',
-    evaluating: 'Evaluating quality...',
-    complete: 'Complete!',
-    failed: 'Failed',
-};
+
+// ── Pipeline Steps ──────────────────────────────────────────────────
+
+const STEP_ORDER = ["enhance", "generate", "evaluate"];
 
 const STATUS_TO_STEP = {
-    pending: 'enhance',
-    enhancing_prompt: 'enhance',
-    generating: 'generate',
-    evaluating: 'evaluate',
-    complete: 'done',
+    pending: "enhance",
+    enhancing_prompt: "enhance",
+    generating: "generate",
+    evaluating: "evaluate",
+    complete: null,
     failed: null,
 };
 
+function resetPipeline() {
+    document.querySelectorAll("#pipeline .stage").forEach(s => {
+        s.classList.remove("active", "completed");
+    });
+    document.getElementById("stage-enhance-detail").textContent = "";
+    document.getElementById("stage-generate-detail").textContent = "This usually takes 30\u201360 seconds";
+    document.getElementById("stage-evaluate-detail").textContent = "";
+}
+
+function updatePipelineStep(activeStep) {
+    if (!activeStep) return;
+    const activeIdx = STEP_ORDER.indexOf(activeStep);
+
+    document.querySelectorAll("#pipeline .stage").forEach(s => {
+        const step = s.dataset.step;
+        const idx = STEP_ORDER.indexOf(step);
+        s.classList.remove("active", "completed");
+        if (idx < activeIdx) s.classList.add("completed");
+        else if (idx === activeIdx) s.classList.add("active");
+    });
+}
+
+
+// ── Job UI Update ───────────────────────────────────────────────────
+
 function updateJobUI(job) {
-    updateStatus(job.status, STATUS_LABELS[job.status] || job.status);
-    updateProgressStep(STATUS_TO_STEP[job.status]);
+    const step = STATUS_TO_STEP[job.status];
+    updatePipelineStep(step);
 
     if (job.enhanced_prompt) {
-        const area = document.getElementById('enhanced-prompt-area');
-        if (area.style.display === 'none') {
-            area.style.display = 'block';
-            area.classList.add('fade-in');
+        const detail = document.getElementById("stage-enhance-detail");
+        if (detail && !detail.textContent) {
+            detail.textContent = job.enhanced_prompt;
         }
-        document.getElementById('enhanced-prompt-text').textContent = job.enhanced_prompt;
     }
 
-    // Show/hide generation visualizer
-    if (job.status === 'generating') {
-        showGenerationVisualizer();
-    } else {
-        hideGenerationVisualizer();
-    }
-
-    if (job.status === 'complete' && job.result) {
-        showResult(job.result);
+    if (job.status === "complete" && job.result) {
+        showView("view-results");
+        showResult(job);
         launchCelebration();
     }
 
-    if (job.status === 'failed') {
-        showToast(job.error || 'Generation failed. Please try again.', 'error');
+    if (job.status === "failed") {
+        showToast(job.error || "Generation failed. Please try again.", "error");
+        showView("view-input");
     }
 }
 
 
-// ── Progress Steps ──────────────────────────────────────────────────
+// ── Show Result ─────────────────────────────────────────────────────
 
-const STEP_ORDER = ['enhance', 'generate', 'evaluate', 'done'];
-
-function resetProgressSteps() {
-    document.querySelectorAll('.progress-step').forEach(step => {
-        step.classList.remove('active', 'completed');
-        const icon = step.querySelector('.step-icon');
-        const idx = STEP_ORDER.indexOf(step.dataset.step);
-        icon.textContent = String(idx + 1);
-    });
-}
-
-function updateProgressStep(activeStep) {
-    if (!activeStep) return;
-    const activeIndex = STEP_ORDER.indexOf(activeStep);
-
-    document.querySelectorAll('.progress-step').forEach(step => {
-        const stepName = step.dataset.step;
-        const stepIndex = STEP_ORDER.indexOf(stepName);
-
-        step.classList.remove('active', 'completed');
-        if (stepIndex < activeIndex) {
-            step.classList.add('completed');
-            step.querySelector('.step-icon').textContent = '\u2713';
-        } else if (stepIndex === activeIndex) {
-            step.classList.add('active');
-        }
-    });
-}
-
-
-// ── Generation Visualizer ───────────────────────────────────────────
-
-function showGenerationVisualizer() {
-    const viz = document.getElementById('generation-visualizer');
-    if (viz.style.display === 'flex') return;
-
-    viz.style.display = 'flex';
-    viz.classList.add('fade-in');
-
-    const barsContainer = viz.querySelector('.equalizer-bars');
-    barsContainer.innerHTML = '';
-
-    const barCount = 24;
-    for (let i = 0; i < barCount; i++) {
-        const bar = document.createElement('div');
-        bar.className = 'eq-bar';
-        bar.style.setProperty('--eq-delay', `${(Math.random() * 0.5).toFixed(2)}s`);
-        bar.style.setProperty('--eq-duration', `${(0.6 + Math.random() * 0.6).toFixed(2)}s`);
-        bar.style.setProperty('--eq-min', `${4 + Math.random() * 8}px`);
-        bar.style.setProperty('--eq-max', `${30 + Math.random() * 60}px`);
-        barsContainer.appendChild(bar);
-    }
-}
-
-function hideGenerationVisualizer() {
-    const viz = document.getElementById('generation-visualizer');
-    viz.style.display = 'none';
-}
-
-
-// ── UI Helpers ──────────────────────────────────────────────────────
-
-function showStatusSection() {
-    const section = document.getElementById('status-section');
-    section.style.display = 'block';
-    section.classList.add('fade-in');
-}
-
-function updateStatus(status, text) {
-    const spinner = document.getElementById('spinner');
-    const statusText = document.getElementById('status-text');
-
-    statusText.textContent = text;
-
-    if (status === 'complete') {
-        spinner.classList.add('hidden');
-        statusText.classList.add('status-complete');
-        statusText.classList.remove('status-failed');
-    } else if (status === 'failed') {
-        spinner.classList.add('hidden');
-        statusText.classList.add('status-failed');
-        statusText.classList.remove('status-complete');
-    } else {
-        spinner.classList.remove('hidden');
-        statusText.classList.remove('status-complete', 'status-failed');
-    }
-}
-
-function showResult(result) {
-    const area = document.getElementById('result-area');
-    area.style.display = 'block';
-    area.classList.add('fade-in');
+function showResult(job) {
+    const result = job.result;
 
     // Score gauge
-    const scoreContainer = document.getElementById('best-score');
-    scoreContainer.innerHTML = '';
-    const gauge = createScoreGauge(result.best.score);
-    scoreContainer.appendChild(gauge);
+    const scoreEl = document.getElementById("best-score");
+    scoreEl.innerHTML = "";
+    scoreEl.appendChild(createScoreGauge(result.best.score));
 
-    document.getElementById('best-reasoning').textContent = result.best.reasoning;
-    const audio = document.getElementById('best-audio');
+    // Reasoning
+    document.getElementById("best-reasoning").textContent = result.best.reasoning;
+
+    // Enhanced prompt
+    if (job.enhanced_prompt) {
+        const area = document.getElementById("enhanced-prompt-area");
+        area.style.display = "block";
+        document.getElementById("enhanced-prompt-text").textContent = job.enhanced_prompt;
+    }
+
+    // Audio
+    const audio = document.getElementById("best-audio");
+    audio.crossOrigin = "anonymous";
     audio.src = result.best.url;
-
-    // Initialize main player
     initMainPlayer();
 
-    // Store URL for download
-    document.getElementById('download-best-btn').dataset.url = result.best.url;
+    // Download button data
+    document.getElementById("download-best-btn").dataset.url = result.best.url;
 
-    // Alternatives — use DOM API to avoid XSS
+    // Alternatives as tabs
     if (result.alternatives && result.alternatives.length > 0) {
-        const altArea = document.getElementById('alternatives-area');
-        altArea.style.display = 'block';
-        const altList = document.getElementById('alternatives-list');
-        altList.innerHTML = '';
+        const altArea = document.getElementById("alternatives-area");
+        altArea.style.display = "block";
+        const tabsEl = document.getElementById("alt-tabs");
+        const contentEl = document.getElementById("alt-content");
+        tabsEl.innerHTML = "";
+        contentEl.innerHTML = "";
 
         result.alternatives.forEach((alt, i) => {
-            const div = document.createElement('div');
-            div.className = 'alternative-item fade-in';
-            div.style.animationDelay = `${(i + 1) * 0.1}s`;
+            const tab = document.createElement("button");
+            tab.className = "alt-tab" + (i === 0 ? " active" : "");
+            tab.textContent = `Variation ${i + 2} (${alt.score}/10)`;
+            tab.dataset.index = String(i);
+            tab.onclick = () => switchAltTab(i);
+            tabsEl.appendChild(tab);
 
-            const header = document.createElement('div');
-            header.className = 'alt-header';
-            const varSpan = document.createElement('span');
-            varSpan.textContent = `Variation ${i + 2}`;
-            const scoreSpan = document.createElement('span');
-            scoreSpan.className = 'alt-score';
-            scoreSpan.textContent = `${alt.score}/10`;
-            header.append(varSpan, scoreSpan);
+            const panel = document.createElement("div");
+            panel.className = "alt-panel" + (i === 0 ? " active" : "");
+            panel.dataset.index = String(i);
 
-            const reasoning = document.createElement('p');
-            reasoning.className = 'alt-reasoning';
-            reasoning.textContent = alt.reasoning;
+            const scoreText = document.createElement("p");
+            scoreText.className = "alt-score-text";
+            scoreText.textContent = alt.reasoning;
 
             const miniPlayer = createMiniPlayer(alt.url);
 
-            const actions = document.createElement('div');
-            actions.className = 'action-row';
-            const dlBtn = document.createElement('button');
-            dlBtn.className = 'action-btn';
-            dlBtn.textContent = 'Download MP3';
+            const dlBtn = document.createElement("button");
+            dlBtn.className = "btn-outline";
+            dlBtn.textContent = "Download";
+            dlBtn.style.marginTop = "0.5rem";
             dlBtn.onclick = () => downloadAudio(alt.url, `variation-${i + 2}.mp3`);
-            actions.appendChild(dlBtn);
 
-            div.append(header, reasoning, miniPlayer, actions);
-            altList.appendChild(div);
+            panel.append(scoreText, miniPlayer, dlBtn);
+            contentEl.appendChild(panel);
         });
     }
 }
 
-function hideResult() {
-    document.getElementById('result-area').style.display = 'none';
-    document.getElementById('alternatives-area').style.display = 'none';
-    document.getElementById('alternatives-list').innerHTML = '';
-    document.getElementById('enhanced-prompt-area').style.display = 'none';
+function switchAltTab(index) {
+    const idx = String(index);
+    document.querySelectorAll(".alt-tab").forEach(t => {
+        t.classList.toggle("active", t.dataset.index === idx);
+    });
+    document.querySelectorAll(".alt-panel").forEach(p => {
+        p.classList.toggle("active", p.dataset.index === idx);
+    });
+}
+
+function hideResults() {
+    document.getElementById("enhanced-prompt-area").style.display = "none";
+    document.getElementById("alternatives-area").style.display = "none";
+    document.getElementById("alt-tabs").innerHTML = "";
+    document.getElementById("alt-content").innerHTML = "";
     destroyMainPlayer();
-}
-
-function showToast(message, type) {
-    const container = document.getElementById('toast-container');
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type || 'info'}`;
-    toast.textContent = message;
-    container.appendChild(toast);
-    setTimeout(() => toast.remove(), 4000);
-}
-
-function hideError() {
-    document.getElementById('error-area').style.display = 'none';
 }
 
 
@@ -501,7 +527,7 @@ function hideError() {
 
 function createScoreGauge(score, max) {
     max = max || 10;
-    const size = 44;
+    const size = 48;
     const strokeWidth = 4;
     const radius = (size - strokeWidth) / 2;
     const circumference = 2 * Math.PI * radius;
@@ -509,55 +535,54 @@ function createScoreGauge(score, max) {
     const dashOffset = circumference * (1 - percent);
 
     let color;
-    if (score >= 7) color = '#22c55e';
-    else if (score >= 5) color = '#eab308';
-    else color = '#ef4444';
+    if (score >= 7) color = "#22c55e";
+    else if (score >= 5) color = "#eab308";
+    else color = "#ef4444";
 
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('width', String(size));
-    svg.setAttribute('height', String(size));
-    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
 
-    const bgCircle = document.createElementNS(ns, 'circle');
-    bgCircle.setAttribute('cx', String(size / 2));
-    bgCircle.setAttribute('cy', String(size / 2));
-    bgCircle.setAttribute('r', String(radius));
-    bgCircle.setAttribute('class', 'score-gauge-bg');
-    bgCircle.setAttribute('stroke-width', String(strokeWidth));
+    const bgCircle = document.createElementNS(ns, "circle");
+    bgCircle.setAttribute("cx", String(size / 2));
+    bgCircle.setAttribute("cy", String(size / 2));
+    bgCircle.setAttribute("r", String(radius));
+    bgCircle.setAttribute("class", "score-gauge-bg");
+    bgCircle.setAttribute("stroke-width", String(strokeWidth));
 
-    const valueCircle = document.createElementNS(ns, 'circle');
-    valueCircle.setAttribute('cx', String(size / 2));
-    valueCircle.setAttribute('cy', String(size / 2));
-    valueCircle.setAttribute('r', String(radius));
-    valueCircle.setAttribute('class', 'score-gauge-value');
-    valueCircle.setAttribute('stroke', color);
-    valueCircle.setAttribute('stroke-width', String(strokeWidth));
-    valueCircle.setAttribute('stroke-dasharray', String(circumference));
-    valueCircle.setAttribute('stroke-dashoffset', String(circumference));
-    valueCircle.setAttribute('transform', `rotate(-90 ${size / 2} ${size / 2})`);
+    const valueCircle = document.createElementNS(ns, "circle");
+    valueCircle.setAttribute("cx", String(size / 2));
+    valueCircle.setAttribute("cy", String(size / 2));
+    valueCircle.setAttribute("r", String(radius));
+    valueCircle.setAttribute("class", "score-gauge-value");
+    valueCircle.setAttribute("stroke", color);
+    valueCircle.setAttribute("stroke-width", String(strokeWidth));
+    valueCircle.setAttribute("stroke-dasharray", String(circumference));
+    valueCircle.setAttribute("stroke-dashoffset", String(circumference));
+    valueCircle.setAttribute("transform", `rotate(-90 ${size / 2} ${size / 2})`);
 
-    // Animate after a brief delay
     requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-            valueCircle.style.transition = 'stroke-dashoffset 1s ease-out';
-            valueCircle.setAttribute('stroke-dashoffset', String(dashOffset));
+            valueCircle.style.transition = "stroke-dashoffset 1s ease-out";
+            valueCircle.setAttribute("stroke-dashoffset", String(dashOffset));
         });
     });
 
-    const text = document.createElementNS(ns, 'text');
-    text.setAttribute('x', String(size / 2));
-    text.setAttribute('y', String(size / 2 + 1));
-    text.setAttribute('text-anchor', 'middle');
-    text.setAttribute('dominant-baseline', 'middle');
-    text.setAttribute('class', 'score-gauge-text');
-    text.setAttribute('font-size', '14');
+    const text = document.createElementNS(ns, "text");
+    text.setAttribute("x", String(size / 2));
+    text.setAttribute("y", String(size / 2 + 1));
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("dominant-baseline", "middle");
+    text.setAttribute("class", "score-gauge-text");
+    text.setAttribute("font-size", "14");
     text.textContent = String(score);
 
     svg.append(bgCircle, valueCircle, text);
 
-    const container = document.createElement('span');
-    container.className = 'score-gauge';
+    const container = document.createElement("span");
+    container.className = "score-gauge";
     container.appendChild(svg);
     return container;
 }
@@ -571,21 +596,23 @@ let sourceNode = null;
 let animFrameId = null;
 let mainPlayerInitialized = false;
 
+const PLAY_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+const PAUSE_SVG = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>';
+
 function initMainPlayer() {
     if (mainPlayerInitialized) return;
 
-    const audio = document.getElementById('best-audio');
-    const playBtn = document.getElementById('play-btn');
-    const progressTrack = document.getElementById('player-progress-track');
-    const progressFill = document.getElementById('player-progress-fill');
-    const timeDisplay = document.getElementById('player-time');
-    const canvas = document.getElementById('audio-visualizer');
+    const audio = document.getElementById("best-audio");
+    const playBtn = document.getElementById("play-btn");
+    const progressTrack = document.getElementById("player-progress-track");
+    const progressFill = document.getElementById("player-progress-fill");
+    const timeDisplay = document.getElementById("player-time");
+    const canvas = document.getElementById("audio-visualizer");
 
     if (!audio || !playBtn) return;
 
     mainPlayerInitialized = true;
 
-    // Play/Pause toggle
     playBtn.onclick = () => {
         if (!audioContext) {
             initAudioContext(audio, canvas);
@@ -593,19 +620,21 @@ function initMainPlayer() {
 
         if (audio.paused) {
             audioContext.resume();
-            audio.play();
-            playBtn.classList.add('playing');
-            playBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>';
+            audio.play().catch(err => {
+                console.error("Playback failed:", err);
+                showToast("Playback failed. Try again.", "error");
+            });
+            playBtn.classList.add("playing");
+            playBtn.innerHTML = PAUSE_SVG;
             startVisualizer(canvas);
         } else {
             audio.pause();
-            playBtn.classList.remove('playing');
-            playBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+            playBtn.classList.remove("playing");
+            playBtn.innerHTML = PLAY_SVG;
             stopVisualizer();
         }
     };
 
-    // Progress bar click-to-seek
     progressTrack.onclick = (e) => {
         const rect = progressTrack.getBoundingClientRect();
         const percent = (e.clientX - rect.left) / rect.width;
@@ -614,26 +643,23 @@ function initMainPlayer() {
         }
     };
 
-    // Time update
     audio.ontimeupdate = () => {
         if (audio.duration) {
             const percent = (audio.currentTime / audio.duration) * 100;
-            progressFill.style.width = percent + '%';
-            timeDisplay.textContent = formatTime(audio.currentTime) + ' / ' + formatTime(audio.duration);
+            progressFill.style.width = percent + "%";
+            timeDisplay.textContent = formatTime(audio.currentTime) + " / " + formatTime(audio.duration);
         }
     };
 
-    // When audio ends
     audio.onended = () => {
-        playBtn.classList.remove('playing');
-        playBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
-        progressFill.style.width = '0%';
+        playBtn.classList.remove("playing");
+        playBtn.innerHTML = PLAY_SVG;
+        progressFill.style.width = "0%";
         stopVisualizer();
     };
 
-    // Load metadata
     audio.onloadedmetadata = () => {
-        timeDisplay.textContent = '0:00 / ' + formatTime(audio.duration);
+        timeDisplay.textContent = "0:00 / " + formatTime(audio.duration);
     };
 }
 
@@ -647,19 +673,18 @@ function initAudioContext(audio, canvas) {
     sourceNode.connect(analyserNode);
     analyserNode.connect(audioContext.destination);
 
-    // Scale canvas for retina
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     canvas.width = rect.width * dpr;
     canvas.height = rect.height * dpr;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
 }
 
 function startVisualizer(canvas) {
     if (!analyserNode) return;
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext("2d");
     const bufferLength = analyserNode.frequencyBinCount;
     const dataArray = new Uint8Array(bufferLength);
     const dpr = window.devicePixelRatio || 1;
@@ -682,9 +707,9 @@ function startVisualizer(canvas) {
             const barHeight = value * height * 0.9;
 
             const gradient = ctx.createLinearGradient(0, height, 0, height - barHeight);
-            gradient.addColorStop(0, 'rgba(124, 58, 237, 0.8)');
-            gradient.addColorStop(0.5, 'rgba(99, 102, 241, 0.7)');
-            gradient.addColorStop(1, 'rgba(6, 182, 212, 0.6)');
+            gradient.addColorStop(0, "rgba(124, 58, 237, 0.8)");
+            gradient.addColorStop(0.5, "rgba(99, 102, 241, 0.7)");
+            gradient.addColorStop(1, "rgba(6, 182, 212, 0.6)");
 
             ctx.fillStyle = gradient;
             ctx.fillRect(
@@ -708,7 +733,7 @@ function stopVisualizer() {
 
 function destroyMainPlayer() {
     stopVisualizer();
-    const audio = document.getElementById('best-audio');
+    const audio = document.getElementById("best-audio");
     if (audio) {
         audio.pause();
         audio.ontimeupdate = null;
@@ -716,78 +741,79 @@ function destroyMainPlayer() {
         audio.onloadedmetadata = null;
     }
 
-    // Reset play button
-    const playBtn = document.getElementById('play-btn');
+    const playBtn = document.getElementById("play-btn");
     if (playBtn) {
-        playBtn.classList.remove('playing');
-        playBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+        playBtn.classList.remove("playing");
+        playBtn.innerHTML = PLAY_SVG;
     }
 
-    // Reset progress
-    const fill = document.getElementById('player-progress-fill');
-    if (fill) fill.style.width = '0%';
-    const time = document.getElementById('player-time');
-    if (time) time.textContent = '0:00 / 0:00';
+    const fill = document.getElementById("player-progress-fill");
+    if (fill) fill.style.width = "0%";
+    const time = document.getElementById("player-time");
+    if (time) time.textContent = "0:00 / 0:00";
 
-    // Clear canvas
-    const canvas = document.getElementById('audio-visualizer');
+    const canvas = document.getElementById("audio-visualizer");
     if (canvas) {
         const dpr = window.devicePixelRatio || 1;
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext("2d");
         ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
     }
 
     mainPlayerInitialized = false;
-    // Note: audioContext and sourceNode are NOT destroyed —
-    // createMediaElementSource can only be called once per element
 }
 
 
 // ── Mini Player (Alternatives & History) ────────────────────────────
 
-function createMiniPlayer(url) {
-    const container = document.createElement('div');
-    container.className = 'mini-player';
+const MINI_PLAY_SVG = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+const MINI_PAUSE_SVG = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>';
 
-    const audio = document.createElement('audio');
-    audio.preload = 'metadata';
+function createMiniPlayer(url) {
+    const container = document.createElement("div");
+    container.className = "mini-player";
+
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    audio.crossOrigin = "anonymous";
     audio.src = url;
 
-    const playBtn = document.createElement('button');
-    playBtn.className = 'mini-play-btn';
-    playBtn.setAttribute('aria-label', 'Play');
-    playBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+    const playBtn = document.createElement("button");
+    playBtn.className = "mini-play-btn";
+    playBtn.setAttribute("aria-label", "Play");
+    playBtn.innerHTML = MINI_PLAY_SVG;
 
-    const progressTrack = document.createElement('div');
-    progressTrack.className = 'mini-progress-track';
-    const progressFill = document.createElement('div');
-    progressFill.className = 'mini-progress-fill';
+    const progressTrack = document.createElement("div");
+    progressTrack.className = "mini-progress-track";
+    const progressFill = document.createElement("div");
+    progressFill.className = "mini-progress-fill";
     progressTrack.appendChild(progressFill);
 
-    const timeDisplay = document.createElement('span');
-    timeDisplay.className = 'mini-player-time';
-    timeDisplay.textContent = '0:00';
+    const timeDisplay = document.createElement("span");
+    timeDisplay.className = "mini-player-time";
+    timeDisplay.textContent = "0:00";
 
-    playBtn.onclick = () => {
+    playBtn.onclick = (e) => {
+        e.stopPropagation();
         // Pause all other mini players
-        document.querySelectorAll('.mini-player audio').forEach(a => {
+        document.querySelectorAll(".mini-player audio").forEach(a => {
             if (a !== audio && !a.paused) {
                 a.pause();
-                const btn = a.parentElement.querySelector('.mini-play-btn');
-                if (btn) btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+                const btn = a.parentElement.querySelector(".mini-play-btn");
+                if (btn) btn.innerHTML = MINI_PLAY_SVG;
             }
         });
 
         if (audio.paused) {
             audio.play();
-            playBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3" width="3.5" height="12" rx="1"/><rect x="10.5" y="3" width="3.5" height="12" rx="1"/></svg>';
+            playBtn.innerHTML = MINI_PAUSE_SVG;
         } else {
             audio.pause();
-            playBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
+            playBtn.innerHTML = MINI_PLAY_SVG;
         }
     };
 
     progressTrack.onclick = (e) => {
+        e.stopPropagation();
         const rect = progressTrack.getBoundingClientRect();
         const percent = (e.clientX - rect.left) / rect.width;
         if (audio.duration) {
@@ -798,14 +824,14 @@ function createMiniPlayer(url) {
     audio.ontimeupdate = () => {
         if (audio.duration) {
             const percent = (audio.currentTime / audio.duration) * 100;
-            progressFill.style.width = percent + '%';
+            progressFill.style.width = percent + "%";
             timeDisplay.textContent = formatTime(audio.currentTime);
         }
     };
 
     audio.onended = () => {
-        playBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2.5v13l11-6.5z"/></svg>';
-        progressFill.style.width = '0%';
+        playBtn.innerHTML = MINI_PLAY_SVG;
+        progressFill.style.width = "0%";
     };
 
     audio.onloadedmetadata = () => {
@@ -817,31 +843,31 @@ function createMiniPlayer(url) {
 }
 
 function formatTime(sec) {
-    if (!sec || !isFinite(sec)) return '0:00';
+    if (!sec || !isFinite(sec)) return "0:00";
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
-    return m + ':' + String(s).padStart(2, '0');
+    return m + ":" + String(s).padStart(2, "0");
 }
 
 
 // ── Celebration Particles ───────────────────────────────────────────
 
 function launchCelebration() {
-    if (document.getElementById('celebration-canvas')) return;
+    if (document.getElementById("celebration-canvas")) return;
 
-    const canvas = document.createElement('canvas');
-    canvas.id = 'celebration-canvas';
+    const canvas = document.createElement("canvas");
+    canvas.id = "celebration-canvas";
     document.body.appendChild(canvas);
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext("2d");
     const dpr = window.devicePixelRatio || 1;
     canvas.width = window.innerWidth * dpr;
     canvas.height = window.innerHeight * dpr;
-    canvas.style.width = window.innerWidth + 'px';
-    canvas.style.height = window.innerHeight + 'px';
+    canvas.style.width = window.innerWidth + "px";
+    canvas.style.height = window.innerHeight + "px";
     ctx.scale(dpr, dpr);
 
-    const colors = ['#7c3aed', '#6366f1', '#2563eb', '#06b6d4', '#22c55e', '#eab308'];
+    const colors = ["#7c3aed", "#6366f1", "#2563eb", "#06b6d4", "#22c55e", "#eab308"];
     const centerX = window.innerWidth / 2;
     const centerY = window.innerHeight / 2;
 
@@ -876,7 +902,7 @@ function launchCelebration() {
         for (const p of particles) {
             p.x += p.vx;
             p.y += p.vy;
-            p.vy += 0.08; // gravity
+            p.vy += 0.08;
             p.alpha -= p.decay;
             if (p.alpha <= 0) continue;
 
@@ -900,71 +926,79 @@ function launchCelebration() {
 function downloadAudio(url, filename) {
     try {
         const parsed = new URL(url, window.location.origin);
-        if (!['https:', 'http:'].includes(parsed.protocol)) return;
+        if (!["https:", "http:"].includes(parsed.protocol)) return;
     } catch { return; }
 
-    const a = document.createElement('a');
+    const a = document.createElement("a");
     a.href = url;
-    a.download = filename || 'munoai-track.mp3';
-    a.target = '_blank';
-    a.rel = 'noopener';
+    a.download = filename || "munoai-track.mp3";
+    a.target = "_blank";
+    a.rel = "noopener";
     document.body.appendChild(a);
     a.click();
     a.remove();
 }
 
 function downloadBestAudio() {
-    const url = document.getElementById('download-best-btn').dataset.url;
-    if (url) downloadAudio(url, 'munoai-best.mp3');
+    const url = document.getElementById("download-best-btn").dataset.url;
+    if (url) downloadAudio(url, "munoai-best.mp3");
 }
 
 function copyEnhancedPrompt() {
-    const text = document.getElementById('enhanced-prompt-text').textContent;
+    const text = document.getElementById("enhanced-prompt-text").textContent;
     navigator.clipboard.writeText(text).then(() => {
-        showToast('Prompt copied!', 'success');
+        showToast("Prompt copied!", "success");
     }).catch(() => {
-        showToast('Failed to copy', 'error');
+        showToast("Failed to copy", "error");
     });
 }
 
 function regenerateWithSameParams() {
     if (!lastGenerationParams || isGenerating) return;
-    document.getElementById('prompt').value = lastGenerationParams.prompt;
-    document.getElementById('genre').value = lastGenerationParams.genre || '';
-    document.getElementById('mood').value = lastGenerationParams.mood || '';
-    document.getElementById('duration').value = lastGenerationParams.duration;
-    document.getElementById('variations').value = lastGenerationParams.num_variations;
-    document.getElementById('quality').value = lastGenerationParams.model_quality;
-    document.getElementById('enhance').value = lastGenerationParams.enhance_prompt ? 'true' : 'false';
-    document.getElementById('generate-form').requestSubmit();
+
+    document.getElementById("prompt").value = lastGenerationParams.prompt;
+    setActiveInGroup("genre-pills", lastGenerationParams.genre || "");
+    setActiveInGroup("mood-pills", lastGenerationParams.mood || "");
+    setActiveInGroup("duration-segments", String(lastGenerationParams.duration));
+    document.getElementById("variations").value = lastGenerationParams.num_variations;
+    document.getElementById("quality").value = lastGenerationParams.model_quality;
+    document.getElementById("enhance").value = lastGenerationParams.enhance_prompt ? "true" : "false";
+
+    hideResults();
+    submitGeneration();
 }
 
-function useSuggestion(chip) {
-    document.getElementById('prompt').value = chip.textContent;
-    updateCharCounter();
-    document.getElementById('prompt').focus();
-}
-
-
-// ── Advanced Accordion ──────────────────────────────────────────────
-
-function toggleAdvanced() {
-    const toggle = document.getElementById('advanced-toggle');
-    const content = document.getElementById('advanced-content');
-    toggle.classList.toggle('open');
-    content.classList.toggle('open');
+function newTrack() {
+    hideResults();
+    showView("view-input");
 }
 
 
 // ── Character Counter ───────────────────────────────────────────────
 
 function updateCharCounter() {
-    const textarea = document.getElementById('prompt');
-    const counter = document.getElementById('char-counter');
+    const textarea = document.getElementById("prompt");
+    const counter = document.getElementById("char-counter");
     const len = textarea.value.length;
-    counter.textContent = `${len}/1000`;
-    counter.classList.toggle('near-limit', len >= 800 && len < 950);
-    counter.classList.toggle('at-limit', len >= 950);
+    counter.textContent = `${len} / 1000`;
+    counter.classList.toggle("near-limit", len >= 800 && len < 950);
+    counter.classList.toggle("at-limit", len >= 950);
+}
+
+
+// ── Toast ───────────────────────────────────────────────────────────
+
+function showToast(message, type) {
+    const container = document.getElementById("toast-container");
+    const toast = document.createElement("div");
+    toast.className = `toast toast-${type || "info"}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = "0";
+        toast.style.transition = "opacity 0.2s";
+        setTimeout(() => toast.remove(), 200);
+    }, 3500);
 }
 
 
@@ -972,79 +1006,125 @@ function updateCharCounter() {
 
 async function loadHistory() {
     try {
-        const items = await apiFetch('/api/history');
-        const container = document.getElementById('history-list');
+        const items = await apiFetch("/api/history");
+        const section = document.getElementById("history-section");
+        const container = document.getElementById("history-list");
+        const suggestions = document.getElementById("suggestions");
 
         if (!items.length) {
-            container.innerHTML = '';
-            const empty = document.createElement('div');
-            empty.className = 'empty-state';
-            const p = document.createElement('p');
-            p.textContent = 'No generations yet. Try one of these:';
-            const chips = document.createElement('div');
-            chips.className = 'suggestion-chips';
-            ['Relaxing lo-fi with vinyl crackle', 'Epic cinematic orchestral', 'Smooth jazz piano trio'].forEach(text => {
-                const chip = document.createElement('button');
-                chip.className = 'suggestion-chip';
-                chip.textContent = text;
-                chip.onclick = () => useSuggestion(chip);
-                chips.appendChild(chip);
-            });
-            empty.append(p, chips);
-            container.appendChild(empty);
+            section.style.display = "none";
+            if (suggestions) suggestions.style.display = "block";
             return;
         }
 
-        // Build history with DOM API to avoid XSS
-        container.innerHTML = '';
-        items.forEach((item, index) => {
-            const div = document.createElement('div');
-            div.className = 'history-item';
-            div.style.animationDelay = `${index * 0.06}s`;
+        section.style.display = "block";
+        if (suggestions) suggestions.style.display = "none";
 
-            const promptEl = document.createElement('div');
-            promptEl.className = 'hist-prompt';
-            promptEl.textContent = item.prompt;
+        container.innerHTML = "";
 
-            const meta = document.createElement('div');
-            meta.className = 'hist-meta';
-            const statusSpan = document.createElement('span');
-            statusSpan.className = item.status === 'complete' ? 'status-complete' :
-                                   item.status === 'failed' ? 'status-failed' : '';
-            statusSpan.textContent = item.status;
-            const date = new Date(item.created_at).toLocaleString();
-            meta.append(statusSpan, document.createTextNode(` \u00b7 ${date}`));
+        items.forEach((item) => {
+            const card = document.createElement("div");
+            card.className = "history-card";
 
-            div.append(promptEl, meta);
+            const prompt = document.createElement("div");
+            prompt.className = "hc-prompt";
+            prompt.textContent = item.prompt;
 
-            if (item.result_url) {
-                const miniPlayer = createMiniPlayer(item.result_url);
-                div.appendChild(miniPlayer);
+            const meta = document.createElement("div");
+            meta.className = "hc-meta";
+
+            if (item.score != null) {
+                const scoreBadge = document.createElement("span");
+                const cls = item.score >= 7 ? "good" : item.score >= 5 ? "mid" : "low";
+                scoreBadge.className = "hc-score " + cls;
+                scoreBadge.textContent = item.score + "/10";
+                meta.appendChild(scoreBadge);
             }
 
-            container.appendChild(div);
+            const statusSpan = document.createElement("span");
+            statusSpan.className = item.status === "complete" ? "status-complete" :
+                                   item.status === "failed" ? "status-failed" : "";
+            statusSpan.textContent = item.status;
+            meta.appendChild(statusSpan);
+
+            const date = document.createTextNode(" \u00b7 " + new Date(item.created_at).toLocaleString());
+            meta.appendChild(date);
+
+            card.append(prompt, meta);
+
+            if (item.result_url) {
+                const expanded = document.createElement("div");
+                expanded.className = "hc-expanded";
+                expanded.appendChild(createMiniPlayer(item.result_url));
+                card.appendChild(expanded);
+                card.onclick = () => card.classList.toggle("expanded");
+            }
+
+            container.appendChild(card);
         });
     } catch (err) {
-        console.error('Failed to load history:', err);
+        console.error("Failed to load history:", err);
     }
 }
 
 
 // ── Init ────────────────────────────────────────────────────────────
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener("DOMContentLoaded", () => {
     initClerk();
-    updateCostEstimate();
 
-    // Event listeners
-    document.getElementById('duration')?.addEventListener('change', updateCostEstimate);
-    document.getElementById('prompt')?.addEventListener('input', updateCharCounter);
+    // Pill & segment groups
+    initPillGroup("genre-pills");
+    initPillGroup("mood-pills");
+    initSegmentGroup("duration-segments");
+
+    // Character counter
+    document.getElementById("prompt")?.addEventListener("input", updateCharCounter);
 
     // Ctrl+Enter / Cmd+Enter to submit
-    document.getElementById('prompt')?.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    document.getElementById("prompt")?.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
             e.preventDefault();
-            document.getElementById('generate-form').requestSubmit();
+            submitGeneration();
         }
     });
+
+    // Generate button
+    document.getElementById("submit-btn")?.addEventListener("click", submitGeneration);
+
+    // Settings modal
+    document.getElementById("settings-btn")?.addEventListener("click", openModal);
+    document.getElementById("modal-close")?.addEventListener("click", closeModal);
+    document.getElementById("modal-done")?.addEventListener("click", closeModal);
+    document.getElementById("settings-modal")?.addEventListener("click", (e) => {
+        if (e.target === e.currentTarget) closeModal();
+    });
+
+    // Escape key closes modal
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeModal();
+    });
+
+    // Advanced settings change -> update cost
+    document.getElementById("variations")?.addEventListener("change", updateCostEstimate);
+    document.getElementById("quality")?.addEventListener("change", updateCostEstimate);
+
+    // Result actions
+    document.getElementById("download-best-btn")?.addEventListener("click", downloadBestAudio);
+    document.getElementById("regenerate-btn")?.addEventListener("click", regenerateWithSameParams);
+    document.getElementById("new-track-btn")?.addEventListener("click", newTrack);
+    document.getElementById("copy-prompt-btn")?.addEventListener("click", copyEnhancedPrompt);
+    document.getElementById("sign-out-btn")?.addEventListener("click", handleSignOut);
+
+    // Suggestion chips
+    document.querySelectorAll(".chip").forEach(chip => {
+        chip.addEventListener("click", () => {
+            document.getElementById("prompt").value = chip.textContent;
+            updateCharCounter();
+            document.getElementById("prompt").focus();
+        });
+    });
+
+    // Initial cost estimate
+    updateCostEstimate();
 });

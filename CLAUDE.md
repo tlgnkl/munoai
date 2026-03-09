@@ -70,7 +70,7 @@ python -c "from backend.main import app; print(app.title)"
 - Imports: stdlib -> third-party -> local (grouped)
 - Type hints: используем везде, `Optional[X]` для nullable
 - Async: все I/O операции async (Replicate, OpenRouter, JWKS fetch)
-- Frontend JS: vanilla, no build step, camelCase, single quotes
+- Frontend JS: vanilla, no build step, camelCase, double quotes
 
 ## Architecture Decisions
 
@@ -100,5 +100,6 @@ python -c "from backend.main import app; print(app.title)"
 ## Notes
 
 ### Changelog
-* **2026-03** — Visual WOW redesign: aurora ambient background (3 radial gradients + blur + noise, GPU-animated), glass morphism cards (backdrop-filter), Sora+Inter typography, SVG waveform logo with AI sparks, submit button shimmer + equalizer loading state, generation waiting visualizer (24-bar animated equalizer), custom audio player with Web Audio API canvas frequency visualizer (AnalyserNode + requestAnimationFrame), mini players for alternatives/history, SVG radial score gauge with animated stroke-dashoffset, particle celebration burst on completion, 3D tilt on history hover, staggered fade-in, enhanced micro-interactions
+* **2026-03** — Full frontend redesign v2 (performance + UX): removed all backdrop-filter (was 8), removed filter:blur(80px) ambient bg (pre-soft radial-gradients, no filter), removed animated filter:drop-shadow logo (static SVG), button shimmer only on :hover. New 3-view flow (input→generation→results): genre/mood pill chips, duration segment control, advanced settings modal, vertical pipeline stages with elapsed timer, alternatives as tabs, expandable history cards. shadcn dark design system (solid backgrounds, 1px borders, 6px radius, no glass morphism)
+* **2026-03** — Backend: `replicate_service.py` model map fix — "medium" now maps to "large" (stereo-medium model deprecated on Replicate)
 * **2026-03** — Pre-demo polish: frontend redesign (CSS variables, progress indicator, animations, accordion, toasts, skeleton loading, download/copy/regenerate buttons, localStorage persistence, suggestion chips); backend resilience (Replicate 120s timeout, job_manager encapsulation, cleanup task, real health checks, CORS config); UX improvements (1s polling, retry logic, debounce, Ctrl+Enter, double-submit prevention)
