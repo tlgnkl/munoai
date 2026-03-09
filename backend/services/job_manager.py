@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -10,6 +11,7 @@ from backend.models import (
     JobStatus,
 )
 
+logger = logging.getLogger(__name__)
 
 _jobs: dict[str, dict] = {}
 
@@ -45,6 +47,7 @@ def create_job(
         "error": None,
         "created_at": datetime.now(timezone.utc),
         "completed_at": None,
+        "cancelled": False,
     }
     return job_id
 
@@ -74,6 +77,26 @@ def job_belongs_to_user(job_id: str, user_id: str) -> bool:
     return job is not None and job["user_id"] == user_id
 
 
+def is_cancelled(job_id: str) -> bool:
+    job = _jobs.get(job_id)
+    return job is not None and job.get("cancelled", False)
+
+
+def cancel_job(job_id: str) -> bool:
+    """Mark a job as cancelled. Returns True if the job was found and cancellable."""
+    job = _jobs.get(job_id)
+    if not job:
+        return False
+    if job["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
+        return False
+    job["cancelled"] = True
+    job["status"] = JobStatus.FAILED
+    job["error"] = "Cancelled by user"
+    job["completed_at"] = datetime.now(timezone.utc)
+    save_job(job)
+    return True
+
+
 def update_job(job_id: str, **kwargs) -> None:
     if job_id in _jobs:
         _jobs[job_id].update(kwargs)
@@ -91,10 +114,28 @@ def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
         if age > max_age_seconds and job["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
             expired.append(jid)
         elif age > 600 and job["status"] not in (JobStatus.COMPLETE, JobStatus.FAILED):
-            expired.append(jid)  # stuck job
+            logger.warning("Removing stuck job %s (status=%s, age=%ds)", jid, job["status"], int(age))
+            # Persist stuck job as failed before removing from memory
+            job["status"] = JobStatus.FAILED
+            job["error"] = "Timed out (stuck)"
+            job["completed_at"] = now
+            save_job(job)
+            expired.append(jid)
     for jid in expired:
         del _jobs[jid]
     return len(expired)
+
+
+def count_recent_jobs(user_id: str, window_seconds: int = 3600) -> int:
+    """Count active/recent jobs for a user within the time window."""
+    now = datetime.now(timezone.utc)
+    count = 0
+    for job in _jobs.values():
+        if job["user_id"] == user_id:
+            age = (now - job["created_at"]).total_seconds()
+            if age < window_seconds:
+                count += 1
+    return count
 
 
 def get_user_jobs(user_id: str) -> list[HistoryItem]:
@@ -115,6 +156,10 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 result_url=result_url,
                 score=score,
                 created_at=job["created_at"],
+                music_mode=job.get("music_mode"),
+                duration=job.get("duration"),
+                genre=job.get("genre"),
+                mood=job.get("mood"),
             )
 
     # Persisted history from SQLite
@@ -128,6 +173,10 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 result_url=row.get("result_url"),
                 score=row.get("score"),
                 created_at=row["created_at"],
+                music_mode=row.get("music_mode"),
+                duration=row.get("duration"),
+                genre=row.get("genre"),
+                mood=row.get("mood"),
             )
 
     items = list(memory_items.values())

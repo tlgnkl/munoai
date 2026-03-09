@@ -76,9 +76,10 @@ function showSignedOut() {
     appInitialized = false;
     // Stop any active polling
     if (currentPollInterval) {
-        clearInterval(currentPollInterval);
+        clearTimeout(currentPollInterval);
         currentPollInterval = null;
     }
+    currentJobId = null;
     resetGenerating();
     localStorage.removeItem("munoai_active_job");
     document.getElementById("user-info").style.display = "none";
@@ -391,18 +392,22 @@ function initEqualizerBars() {
 
 let pollStartTime = null;
 let pollRetryCount = 0;
+let currentPollDelay = 1000;
+let currentJobId = null;
 const MAX_POLL_RETRIES = 3;
 const MAX_POLL_DURATION = 660000; // 11 minutes (MiniMax cold start can take 5+ min)
 
 function pollJob(jobId) {
-    if (currentPollInterval) clearInterval(currentPollInterval);
+    if (currentPollInterval) clearTimeout(currentPollInterval);
     pollStartTime = Date.now();
     pollRetryCount = 0;
+    currentPollDelay = 1000;
+    currentJobId = jobId;
 
-    currentPollInterval = setInterval(async () => {
+    async function doPoll() {
         if (Date.now() - pollStartTime > MAX_POLL_DURATION) {
-            clearInterval(currentPollInterval);
             currentPollInterval = null;
+            currentJobId = null;
             showToast("Taking longer than expected. Please check back.", "info");
             resetGenerating();
             showView("view-input");
@@ -415,20 +420,29 @@ function pollJob(jobId) {
             updateJobUI(job);
 
             if (job.status === "complete" || job.status === "failed") {
-                clearInterval(currentPollInterval);
                 currentPollInterval = null;
+                currentJobId = null;
                 localStorage.removeItem("munoai_active_job");
                 if (job.status === "complete") {
                     localStorage.setItem("munoai_last_job", jobId);
                 }
                 resetGenerating();
                 loadHistory();
+                return;
             }
+
+            // Adaptive polling: 1s for first 30s, then 3s, then 5s after 2 min
+            const elapsed = Date.now() - pollStartTime;
+            if (elapsed > 120000) currentPollDelay = 5000;
+            else if (elapsed > 30000) currentPollDelay = 3000;
+            else currentPollDelay = 1000;
+
+            currentPollInterval = setTimeout(doPoll, currentPollDelay);
         } catch (err) {
             // If job not found (404) — server restarted, job is gone
             if (err.message && err.message.includes("not found")) {
-                clearInterval(currentPollInterval);
                 currentPollInterval = null;
+                currentJobId = null;
                 localStorage.removeItem("munoai_active_job");
                 showToast("Generation lost (server restarted). Please try again.", "error");
                 resetGenerating();
@@ -439,16 +453,39 @@ function pollJob(jobId) {
             pollRetryCount++;
             console.error(`Poll error (attempt ${pollRetryCount}/${MAX_POLL_RETRIES}):`, err);
             if (pollRetryCount >= MAX_POLL_RETRIES) {
-                clearInterval(currentPollInterval);
                 currentPollInterval = null;
+                currentJobId = null;
                 localStorage.removeItem("munoai_active_job");
                 showToast("Lost connection. Please try again.", "error");
                 resetGenerating();
                 currentView = null;
                 showView("view-input");
+                return;
             }
+            currentPollInterval = setTimeout(doPoll, currentPollDelay);
         }
-    }, 1000);
+    }
+
+    currentPollInterval = setTimeout(doPoll, currentPollDelay);
+}
+
+async function cancelGeneration() {
+    if (!currentJobId) return;
+    try {
+        await apiFetch(`/api/jobs/${currentJobId}/cancel`, { method: 'POST' });
+    } catch {
+        // Ignore — job may already be done
+    }
+    if (currentPollInterval) {
+        clearTimeout(currentPollInterval);
+        currentPollInterval = null;
+    }
+    currentJobId = null;
+    localStorage.removeItem("munoai_active_job");
+    resetGenerating();
+    currentView = null;
+    showView("view-input");
+    showToast("Generation cancelled", "info");
 }
 
 function resetGenerating() {
@@ -560,6 +597,7 @@ function updateJobUI(job) {
     }
 
     if (job.status === "failed") {
+        resetGenerating();
         showToast(job.error || "Generation failed. Please try again.", "error");
         showView("view-input");
     }
@@ -1160,7 +1198,7 @@ async function loadHistory() {
         const items = await apiFetch("/api/history");
 
         // Hash check — skip DOM rebuild if data unchanged
-        const hash = JSON.stringify(items.map(i => `${i.prompt}|${i.status}|${i.score}|${i.created_at}|${i.result_url || ''}`));
+        const hash = JSON.stringify(items.map(i => `${i.prompt}|${i.status}|${i.score}|${i.created_at}|${i.result_url || ''}|${i.music_mode || ''}|${i.duration || ''}|${i.genre || ''}|${i.mood || ''}`));
         if (hash === lastHistoryHash) return;
         lastHistoryHash = hash;
 
@@ -1220,6 +1258,16 @@ async function loadHistory() {
             meta.appendChild(statusEl);
 
             meta.appendChild(document.createTextNode(" \u00b7 " + formatDate(item.created_at)));
+
+            // Show metadata tags (mode, duration, genre)
+            const tags = [];
+            if (item.music_mode === 'vocals') tags.push('Vocals');
+            if (item.duration) tags.push(item.duration + 's');
+            if (item.genre) tags.push(item.genre);
+            if (item.mood) tags.push(item.mood);
+            if (tags.length) {
+                meta.appendChild(document.createTextNode(' \u00b7 ' + tags.join(', ')));
+            }
 
             card.append(top, meta);
 
@@ -1339,6 +1387,9 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("variations")?.addEventListener("change", updateCostEstimate);
     document.getElementById("quality")?.addEventListener("change", updateCostEstimate);
     document.getElementById("enhance")?.addEventListener("change", updateCostEstimate);
+
+    // Cancel generation
+    document.getElementById("cancel-gen-btn")?.addEventListener("click", cancelGeneration);
 
     // Result actions
     document.getElementById("download-best-btn")?.addEventListener("click", downloadBestAudio);

@@ -95,17 +95,25 @@ async def enhance_vocals_prompt(
         )
         text = response.choices[0].message.content.strip()
 
-        # Parse STYLE: and LYRICS: sections
+        # Parse STYLE: and LYRICS: sections with safe fallbacks
         style_prompt = user_prompt
         final_lyrics = lyrics or ""
 
-        if "STYLE:" in text:
-            style_line = text.split("STYLE:")[1].split("\n")[0].strip()
-            style_prompt = style_line
+        try:
+            if "STYLE:" in text:
+                style_line = text.split("STYLE:", 1)[1].split("\n")[0].strip()
+                if style_line:
+                    style_prompt = style_line
+        except (IndexError, ValueError):
+            logger.warning("Failed to parse STYLE: from vocals response, using raw prompt")
 
-        if "LYRICS:" in text:
-            lyrics_part = text.split("LYRICS:")[1].strip()
-            final_lyrics = lyrics_part
+        try:
+            if "LYRICS:" in text:
+                lyrics_part = text.split("LYRICS:", 1)[1].strip()
+                if lyrics_part:
+                    final_lyrics = lyrics_part
+        except (IndexError, ValueError):
+            logger.warning("Failed to parse LYRICS: from vocals response, using user lyrics")
 
         logger.info("Vocals enhanced: style=%s, lyrics=%d chars",
                      style_prompt[:60], len(final_lyrics))

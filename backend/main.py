@@ -1,6 +1,8 @@
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,7 +27,31 @@ from backend.services.replicate_service import generate_variations, generate_voc
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="MunoAI — AI Music Generation", version="1.0.0")
+# Keep references to background tasks so they aren't garbage-collected
+_background_tasks: set[asyncio.Task] = set()
+
+
+# ── Lifespan ─────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+
+    async def cleanup_loop():
+        while True:
+            await asyncio.sleep(600)  # every 10 minutes
+            removed = job_manager.cleanup_old_jobs()
+            if removed:
+                logger.info("Cleaned up %d old jobs", removed)
+
+    task = asyncio.create_task(cleanup_loop())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+    yield
+
+
+app = FastAPI(title="MunoAI — AI Music Generation", version="1.0.0", lifespan=lifespan)
 
 _settings = get_settings()
 _cors_origins = [o.strip() for o in _settings.cors_origins.split(",")] if _settings.cors_origins else ["*"]
@@ -36,26 +62,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Keep references to background tasks so they aren't garbage-collected
-_background_tasks: set[asyncio.Task] = set()
-
-
-# ── Startup ──────────────────────────────────────────────────────────
-
-@app.on_event("startup")
-async def startup_cleanup_task():
-    init_db()
-
-    async def cleanup_loop():
-        while True:
-            await asyncio.sleep(600)  # every 10 minutes
-            removed = job_manager.cleanup_old_jobs()
-            if removed:
-                logger.info("Cleaned up %d old jobs", removed)
-    task = asyncio.create_task(cleanup_loop())
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
 
 
 # ── Pipeline ─────────────────────────────────────────────────────────
@@ -76,6 +82,9 @@ async def run_pipeline(job_id: str) -> None:
         if music_mode == "vocals":
             # ── Vocals pipeline (MiniMax Music 2.5) ──
             job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+            if job_manager.is_cancelled(job_id):
+                return
+
             style_prompt, final_lyrics = await enhance_vocals_prompt(
                 user_prompt=job["prompt"],
                 lyrics=job.get("lyrics"),
@@ -86,6 +95,9 @@ async def run_pipeline(job_id: str) -> None:
             enhanced = f"{style_prompt}\n---\n{final_lyrics[:80]}..."
             job_manager.update_job(job_id, enhanced_prompt=enhanced)
 
+            if job_manager.is_cancelled(job_id):
+                return
+
             job_manager.update_job(job_id, status=JobStatus.GENERATING)
             variations = await generate_vocal_variations(
                 prompt=style_prompt,
@@ -95,6 +107,9 @@ async def run_pipeline(job_id: str) -> None:
             # ── Instrumental pipeline (MusicGen) ──
             if do_enhance:
                 job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+                if job_manager.is_cancelled(job_id):
+                    return
+
                 enhanced = await enhance_prompt(
                     user_prompt=job["prompt"],
                     genre=job["genre"],
@@ -105,6 +120,9 @@ async def run_pipeline(job_id: str) -> None:
             else:
                 enhanced = job["prompt"]
 
+            if job_manager.is_cancelled(job_id):
+                return
+
             job_manager.update_job(job_id, status=JobStatus.GENERATING)
             variations = await generate_variations(
                 prompt=enhanced,
@@ -112,6 +130,9 @@ async def run_pipeline(job_id: str) -> None:
                 num_variations=num_variations,
                 model_quality=model_quality,
             )
+
+        if job_manager.is_cancelled(job_id):
+            return
 
         if not variations:
             raise RuntimeError("All music generation attempts failed")
@@ -123,6 +144,9 @@ async def run_pipeline(job_id: str) -> None:
             enhanced_prompt=enhanced,
             variations=variations,
         )
+
+        if job_manager.is_cancelled(job_id):
+            return
 
         # Build result
         best = scored[0]
@@ -138,6 +162,12 @@ async def run_pipeline(job_id: str) -> None:
         logger.info("Job %s completed successfully", job_id)
 
     except Exception as e:
+        if job_manager.is_cancelled(job_id):
+            return
+        # Don't overwrite if already in terminal state (e.g. cancelled concurrently)
+        raw = job_manager.get_raw_job(job_id)
+        if raw and raw["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
+            return
         logger.error("Job %s failed: %s", job_id, e)
         job_manager.update_job(
             job_id,
@@ -174,6 +204,15 @@ async def generate(
     req: GenerateRequest,
     user_id: str = Depends(get_current_user),
 ):
+    settings = get_settings()
+    # Rate limiting
+    recent_count = job_manager.count_recent_jobs(user_id)
+    if recent_count >= settings.rate_limit_per_user:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Max {settings.rate_limit_per_user} generations per hour.",
+        )
+
     job_id = job_manager.create_job(
         prompt=req.prompt,
         duration=req.duration,
@@ -200,6 +239,19 @@ async def get_job(
     return job_manager.get_job(job_id)
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: str,
+    user_id: str = Depends(get_current_user),
+):
+    if not job_manager.job_belongs_to_user(job_id, user_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+    cancelled = job_manager.cancel_job(job_id)
+    if not cancelled:
+        raise HTTPException(status_code=400, detail="Job cannot be cancelled (already completed or not found)")
+    return {"status": "cancelled"}
+
+
 @app.get("/api/history", response_model=list[HistoryItem])
 async def get_history(
     user_id: str = Depends(get_current_user),
@@ -217,4 +269,5 @@ async def get_config():
 
 # ── Static Files (MUST be last) ─────────────────────────────────────
 
-app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")
+_frontend_dir = Path(__file__).parent.parent / "frontend"
+app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")

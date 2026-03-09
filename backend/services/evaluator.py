@@ -95,31 +95,34 @@ async def evaluate_variations(
         return _default_scoring(variations)
 
 
+import re
+
+_VARIATION_RE = re.compile(
+    r"VARIATION_(\d+)\s*:\s*score\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:reasoning\s*=\s*(.+))?",
+    re.IGNORECASE,
+)
+
+
 def _parse_evaluation(text: str, variations: list[dict]) -> list[GenerationVariant]:
     """Parse the LLM evaluation response into scored variants."""
+    # Parse all variation lines from the response
+    parsed: dict[int, tuple[float, str]] = {}
+    for line in text.strip().split("\n"):
+        m = _VARIATION_RE.search(line)
+        if m:
+            idx = int(m.group(1))
+            score = max(1.0, min(10.0, float(m.group(2))))
+            reasoning = (m.group(3) or "").strip()
+            parsed[idx] = (score, reasoning)
+
     scored = []
-    lines = text.strip().split("\n")
-
     for i, v in enumerate(variations):
-        score = 5.0
-        reasoning = "Default score"
-
-        for line in lines:
-            if f"VARIATION_{i}" in line:
-                try:
-                    score_part = line.split("score=")[1]
-                    score = max(1.0, min(10.0, float(score_part.split()[0].strip(","))))
-                    reasoning_part = line.split("reasoning=")[1] if "reasoning=" in line else ""
-                    reasoning = reasoning_part.strip()
-                except (IndexError, ValueError):
-                    pass
-                break
-
+        score, reasoning = parsed.get(i, (5.0, "Default score"))
         scored.append(
             GenerationVariant(
                 url=v["url"],
                 score=score,
-                reasoning=reasoning,
+                reasoning=reasoning or "Default score",
                 params=v["params"],
             )
         )

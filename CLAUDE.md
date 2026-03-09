@@ -7,9 +7,10 @@ AI-сервис для генерации музыки по текстовому
 - **Language:** Python 3.11+
 - **Framework:** FastAPI 0.115 (async)
 - **LLM:** OpenRouter (OpenAI-compatible API) — промпт-энхансмент + оценка
-- **Music Gen:** Replicate API (Meta MusicGen stereo-large)
+- **Music Gen:** Replicate API (Meta MusicGen stereo-large + MiniMax Music 2.5 for vocals)
 - **Auth:** Clerk (JWT, JWKS validation via PyJWT)
 - **Frontend:** Vanilla HTML/JS/CSS (served by FastAPI StaticFiles)
+- **DB:** SQLite (WAL mode) via `backend/db.py` — job history persistence
 - **Config:** pydantic-settings + .env
 
 ## Project Structure
@@ -23,8 +24,9 @@ munoai/
 │   ├── services/
 │   │   ├── enhancer.py       # Prompt enhancement via OpenRouter
 │   │   ├── evaluator.py      # LLM-as-judge scoring via OpenRouter
-│   │   ├── replicate_service.py  # MusicGen generation via Replicate
-│   │   └── job_manager.py    # In-memory job store
+│   │   ├── replicate_service.py  # MusicGen + MiniMax generation via Replicate
+│   │   └── job_manager.py    # Job store (in-memory + SQLite history)
+│   ├── db.py                 # SQLite init & connection (WAL mode)
 │   └── middleware/
 │       └── auth.py           # Clerk JWT validation
 ├── frontend/
@@ -57,10 +59,11 @@ python -c "from backend.main import app; print(app.title)"
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/health` | No | Service health check |
-| POST | `/api/generate` | Yes | Submit music generation request |
+| GET | `/api/health` | No | Service health check + dependency status |
+| POST | `/api/generate` | Yes | Submit music generation request (rate-limited) |
 | GET | `/api/jobs/{job_id}` | Yes | Poll job status/result |
-| GET | `/api/history` | Yes | User's generation history |
+| POST | `/api/jobs/{job_id}/cancel` | Yes | Cancel in-progress generation |
+| GET | `/api/history` | Yes | User's generation history with metadata |
 | GET | `/api/config` | No | Clerk publishable key for frontend |
 | GET | `/docs` | No | Swagger UI |
 
@@ -70,15 +73,18 @@ python -c "from backend.main import app; print(app.title)"
 - Imports: stdlib -> third-party -> local (grouped)
 - Type hints: используем везде, `Optional[X]` для nullable
 - Async: все I/O операции async (Replicate, OpenRouter, JWKS fetch)
-- Frontend JS: vanilla, no build step, camelCase, double quotes
+- Frontend JS: vanilla, no build step, camelCase, single quotes
 
 ## Architecture Decisions
 
 - **OpenRouter** вместо прямого Anthropic API — гибкость в выборе модели, один ключ для всех провайдеров
-- **In-memory job store** — достаточно для демо, нет необходимости в БД
+- **In-memory job store + SQLite history** — active jobs in memory, completed jobs persisted to SQLite
 - **asyncio.create_task + polling** — стандартный паттерн для long-running tasks в FastAPI
-- **StaticFiles mount ПОСЛЕ API routes** — иначе catch-all `"/"` перехватывает API запросы
-- **JWKS cache с TTL** — ротация ключей Clerk не сломает auth, рефреш раз в час
+- **Adaptive polling** — 1s for first 30s, 3s after 30s, 5s after 2min (reduces load for long MiniMax runs)
+- **StaticFiles mount ПОСЛЕ API routes** — иначе catch-all `"/"` перехватывает API запросы. Uses absolute path via `Path(__file__)`
+- **JWKS cache с TTL + asyncio.Lock** — ротация ключей Clerk не сломает auth, рефреш раз в час, Lock предотвращает race condition
+- **Rate limiting** — in-memory per-user rate limit (configurable via `RATE_LIMIT_PER_USER` env var)
+- **Job cancellation** — cancel endpoint + `is_cancelled()` checks between pipeline stages
 - **DOM API вместо innerHTML** — защита от XSS через данные LLM/Replicate
 - **Genre/mood как Literal enums** — защита от prompt injection через API
 
@@ -96,10 +102,14 @@ python -c "from backend.main import app; print(app.title)"
 - Clerk tokens expire ~60s — фронтенд вызывает `getToken()` перед каждым запросом
 - Один uvicorn worker = один in-memory store; `--workers N` сломает job polling
 - `replicate.async_run()` а не `replicate.run()` в async контексте
+- MiniMax Music 2.5 cold start на Replicate может занять 5+ минут; duration определяется длиной lyrics, не параметром
+- `uvicorn --reload` перезапускает сервер при изменении файлов — wipes in-memory jobs mid-generation
+- Clerk auth listener fires on every token refresh (~60s) — `appInitialized` flag prevents re-init
 
 ## Notes
 
 ### Changelog
-* **2026-03** — Full frontend redesign v2 (performance + UX): removed all backdrop-filter (was 8), removed filter:blur(80px) ambient bg (pre-soft radial-gradients, no filter), removed animated filter:drop-shadow logo (static SVG), button shimmer only on :hover. New 3-view flow (input→generation→results): genre/mood pill chips, duration segment control, advanced settings modal, vertical pipeline stages with elapsed timer, alternatives as tabs, expandable history cards. shadcn dark design system (solid backgrounds, 1px borders, 6px radius, no glass morphism)
-* **2026-03** — Backend: `replicate_service.py` model map fix — "medium" now maps to "large" (stereo-medium model deprecated on Replicate)
-* **2026-03** — Pre-demo polish: frontend redesign (CSS variables, progress indicator, animations, accordion, toasts, skeleton loading, download/copy/regenerate buttons, localStorage persistence, suggestion chips); backend resilience (Replicate 120s timeout, job_manager encapsulation, cleanup task, real health checks, CORS config); UX improvements (1s polling, retry logic, debounce, Ctrl+Enter, double-submit prevention)
+* **2026-03** — Full diagnostic audit: auth.py (httpx timeout + asyncio.Lock), evaluator.py (regex parsing), enhancer.py (safe STYLE:/LYRICS: parsing), db.py (context manager, migration for metadata columns), config.py (env var validation), main.py (lifespan instead of on_event, absolute StaticFiles path, rate limiting, cancel endpoint), job_manager.py (cancellation, rate counting, metadata in history), models.py (HistoryItem metadata), frontend (adaptive polling, cancel button, history metadata tags, ARIA attributes, focus-visible, prefers-reduced-motion, modal responsive), README.md rewrite with architecture decisions
+* **2026-03** — Vocals support + UI stability (1ce27cc): MiniMax Music 2.5 for vocal generation (prompt+lyrics), enhance_vocals_prompt() for style/lyrics LLM enhancement, instrumental/vocals mode toggle, SQLite persistence for job history, appInitialized flag to prevent Clerk token refresh re-init, CORS fixes (removed crossOrigin from mini players, fallback for main player), sign-out cleanup (stop polling), hide duration/variations/quality for vocals mode
+* **2026-03** — Full frontend redesign v2 (1662903): removed all backdrop-filter (was 8), removed filter:blur(80px), removed animated filter:drop-shadow. New 3-view flow (input→generation→results): genre/mood pill chips, duration segment control, advanced settings modal, pipeline stages with elapsed timer, alternatives as tabs, expandable history cards. shadcn dark design system
+* **2026-03** — Initial commit (0a4d3cf): MVP with MusicGen, OpenRouter enhancer/evaluator, Clerk auth, vanilla frontend

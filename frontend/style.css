@@ -1326,6 +1326,45 @@ audio { display: none; }
     to { opacity: 1; transform: translateY(0); }
 }
 
+/* ── Cancel Button ─────────────────────────────────────── */
+
+.cancel-btn {
+    display: block;
+    margin: 1.5rem auto 0;
+    color: var(--error);
+}
+
+.cancel-btn:hover { color: var(--foreground); }
+
+/* ── Focus Visible ────────────────────────────────────── */
+
+.pill:focus-visible,
+.segment:focus-visible,
+.chip:focus-visible,
+.play-btn:focus-visible,
+.mini-play-btn:focus-visible,
+.icon-btn:focus-visible,
+.btn-generate:focus-visible,
+.btn-primary:focus-visible,
+.btn-outline:focus-visible,
+.btn-ghost:focus-visible,
+.app-tab:focus-visible,
+.alt-tab:focus-visible,
+.modal-close:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+/* ── Reduced Motion ───────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
 /* ── Responsive ────────────────────────────────────────── */
 
 @media (max-width: 600px) {
@@ -1341,4 +1380,5 @@ audio { display: none; }
     .segment-group { flex-wrap: wrap; }
     .result-header { flex-direction: column; }
     .gen-header { flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+    .modal { max-width: calc(100vw - 2rem); }
 }

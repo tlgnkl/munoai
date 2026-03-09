@@ -75,6 +75,10 @@ class HistoryItem(BaseModel):
     result_url: Optional[str] = None
     score: Optional[float] = None
     created_at: datetime
+    music_mode: Optional[str] = None
+    duration: Optional[int] = None
+    genre: Optional[str] = None
+    mood: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
