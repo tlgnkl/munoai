@@ -190,6 +190,7 @@ function initPillGroup(groupId) {
         if (!pill) return;
         group.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
         pill.classList.add("active");
+        updateCostEstimate();
     });
 }
 
@@ -293,30 +294,85 @@ function updateCostEstimate() {
         const duration = parseInt(getActiveValue("duration-segments") || "10");
         const variations = mode === 'vocals' ? 1 : parseInt(document.getElementById("variations")?.value || "1");
         const enhance = document.getElementById("enhance")?.value === "true";
+        const quality = document.getElementById("quality")?.value || "large";
+        const genre = getActiveValue("genre-pills");
+        const mood = getActiveValue("mood-pills");
 
         let replicateCost;
-        let hwLabel;
+        let modelName;
         if (mode === 'vocals') {
-            // MiniMax Music 2.5 — pricing is per-run, roughly ~$0.01-0.03
             replicateCost = 0.02;
-            hwLabel = 'MiniMax vocals';
+            modelName = 'MiniMax Music 2.5';
         } else {
-            // Replicate MusicGen on A100 80GB: $0.0014/sec GPU time
             const gpuSeconds = 15 + duration * 2.5;
             replicateCost = gpuSeconds * 0.0014 * variations;
-            hwLabel = `${variations} \u00d7 ${duration}s on A100`;
+            modelName = `MusicGen stereo-${quality}`;
         }
 
-        // OpenRouter LLM calls: ~$0.003 for enhance + ~$0.003 for evaluate
         const llmCost = (enhance ? 0.003 : 0) + (variations > 1 ? 0.004 : 0.003);
-
         const total = replicateCost + llmCost;
 
         const el = document.getElementById("cost-estimate");
         if (el) {
-            el.textContent = `~$${total.toFixed(3)} estimated (${hwLabel})`;
+            el.textContent = `~$${total.toFixed(3)} estimated`;
+        }
+
+        // Config summary
+        const summary = document.getElementById("config-summary");
+        if (summary) {
+            const tags = [];
+            tags.push(mode === 'vocals' ? 'Vocals' : 'Instrumental');
+            if (mode !== 'vocals') tags.push(duration + 's');
+            if (genre) tags.push(genre);
+            if (mood) tags.push(mood);
+            tags.push(modelName);
+            if (mode !== 'vocals') tags.push(variations + (variations === 1 ? ' variation' : ' variations'));
+            if (enhance) tags.push('AI-enhanced');
+
+            summary.innerHTML = '';
+            tags.forEach(t => {
+                const tag = document.createElement('span');
+                tag.className = 'config-tag';
+                tag.textContent = t;
+                summary.appendChild(tag);
+            });
         }
     }, 300);
+}
+
+let generationStartTime = null;
+
+function populateGenContext(params) {
+    const ctx = document.getElementById('gen-context');
+    if (!ctx) return;
+    ctx.innerHTML = '';
+
+    // Prompt preview
+    const promptPrev = document.createElement('div');
+    promptPrev.className = 'gen-context-prompt';
+    const promptText = params.prompt.length > 120 ? params.prompt.slice(0, 120) + '...' : params.prompt;
+    promptPrev.textContent = '"' + promptText + '"';
+    ctx.appendChild(promptPrev);
+
+    // Settings tags
+    const tagsRow = document.createElement('div');
+    tagsRow.className = 'gen-context-tags';
+    const tags = [];
+    const modelName = params.music_mode === 'vocals' ? 'MiniMax Music 2.5' : 'MusicGen stereo-' + params.model_quality;
+    tags.push(modelName);
+    if (params.music_mode === 'vocals') tags.push('Vocals');
+    else tags.push(params.duration + 's');
+    if (params.genre) tags.push(params.genre);
+    if (params.mood) tags.push(params.mood);
+    if (params.music_mode !== 'vocals' && params.num_variations > 1) tags.push(params.num_variations + ' variations');
+    if (params.enhance_prompt) tags.push('AI-enhanced');
+    tags.forEach(t => {
+        const tag = document.createElement('span');
+        tag.className = 'config-tag';
+        tag.textContent = t;
+        tagsRow.appendChild(tag);
+    });
+    ctx.appendChild(tagsRow);
 }
 
 async function submitGeneration() {
@@ -344,8 +400,10 @@ async function submitGeneration() {
     resultShown = false;
     currentPipelineStep = null;
     currentView = null;
+    generationStartTime = Date.now();
     setButtonLoading(true);
     showView("view-generation");
+    populateGenContext(lastGenerationParams);
     resetPipeline();
     updatePipelineStep("enhance");
     startElapsedTimer();
@@ -668,11 +726,43 @@ function showResult(job) {
     // Reasoning
     document.getElementById("best-reasoning").textContent = result.best.reasoning;
 
-    // Enhanced prompt
-    if (job.enhanced_prompt) {
-        const area = document.getElementById("enhanced-prompt-area");
-        area.style.display = "block";
+    // Result metadata bar
+    const metaEl = document.getElementById("result-meta");
+    if (metaEl) {
+        metaEl.innerHTML = '';
+        const tags = [];
+        if (lastGenerationParams) {
+            const p = lastGenerationParams;
+            tags.push(p.music_mode === 'vocals' ? 'MiniMax Music 2.5' : 'MusicGen stereo-' + p.model_quality);
+            if (p.music_mode === 'vocals') tags.push('Vocals');
+            else tags.push(p.duration + 's');
+            if (p.genre) tags.push(p.genre);
+            if (p.mood) tags.push(p.mood);
+            if (p.num_variations > 1) tags.push(p.num_variations + ' variations');
+        }
+        if (generationStartTime) {
+            const elapsed = Math.round((Date.now() - generationStartTime) / 1000);
+            const m = Math.floor(elapsed / 60);
+            const s = elapsed % 60;
+            tags.push('Generated in ' + (m > 0 ? m + 'm ' : '') + s + 's');
+        }
+        tags.push((1 + result.alternatives.length) + ' total variation' + (result.alternatives.length > 0 ? 's' : ''));
+        tags.forEach(t => {
+            const tag = document.createElement('span');
+            tag.className = 'result-meta-tag';
+            tag.textContent = t;
+            metaEl.appendChild(tag);
+        });
+    }
+
+    // Prompt comparison (original vs enhanced)
+    const compEl = document.getElementById("prompt-comparison");
+    if (job.enhanced_prompt && lastGenerationParams) {
+        compEl.style.display = "grid";
+        document.getElementById("original-prompt-text").textContent = lastGenerationParams.prompt;
         document.getElementById("enhanced-prompt-text").textContent = job.enhanced_prompt;
+    } else {
+        compEl.style.display = "none";
     }
 
     // Download best button data
@@ -740,13 +830,13 @@ function showResult(job) {
 }
 
 function hideResults() {
-    document.getElementById("enhanced-prompt-area").style.display = "none";
+    const comp = document.getElementById("prompt-comparison");
+    if (comp) comp.style.display = "none";
+    const meta = document.getElementById("result-meta");
+    if (meta) meta.innerHTML = "";
     const container = document.getElementById("variations-area");
     if (container) container.innerHTML = "";
-    // Stop any playing mini players
-    document.querySelectorAll(".mini-player audio").forEach(a => {
-        if (!a.paused) a.pause();
-    });
+    pauseAllAudio();
     resultShown = false;
     currentView = null;
 }
@@ -858,8 +948,14 @@ function createMiniPlayer(url) {
     timeDisplay.className = "mini-player-time";
     timeDisplay.textContent = "0:00";
 
+    let audioFailed = false;
+
     playBtn.onclick = (e) => {
         e.stopPropagation();
+        if (audioFailed) {
+            showToast("Audio unavailable (link expired)", "error");
+            return;
+        }
         // Pause all other audio (mini players)
         document.querySelectorAll(".mini-player audio").forEach(a => {
             if (a !== audio && !a.paused) {
@@ -870,8 +966,14 @@ function createMiniPlayer(url) {
         });
 
         if (audio.paused) {
-            audio.play();
-            playBtn.innerHTML = MINI_PAUSE_SVG;
+            audio.play().then(() => {
+                playBtn.innerHTML = MINI_PAUSE_SVG;
+            }).catch(() => {
+                audioFailed = true;
+                playBtn.innerHTML = MINI_PLAY_SVG;
+                container.classList.add("mini-player-error");
+                showToast("Audio unavailable (link may have expired)", "error");
+            });
         } else {
             audio.pause();
             playBtn.innerHTML = MINI_PLAY_SVG;
@@ -881,27 +983,34 @@ function createMiniPlayer(url) {
     progressTrack.onclick = (e) => {
         e.stopPropagation();
         const rect = progressTrack.getBoundingClientRect();
-        const percent = (e.clientX - rect.left) / rect.width;
-        if (audio.duration) {
+        const percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        if (audio.duration && isFinite(audio.duration)) {
             audio.currentTime = percent * audio.duration;
         }
     };
 
     audio.ontimeupdate = () => {
-        if (audio.duration) {
+        if (audio.duration && isFinite(audio.duration)) {
             const percent = (audio.currentTime / audio.duration) * 100;
             progressFill.style.width = percent + "%";
-            timeDisplay.textContent = formatTime(audio.currentTime);
+            timeDisplay.textContent = formatTime(audio.currentTime) + " / " + formatTime(audio.duration);
         }
     };
 
     audio.onended = () => {
         playBtn.innerHTML = MINI_PLAY_SVG;
         progressFill.style.width = "0%";
+        timeDisplay.textContent = formatTime(audio.duration);
     };
 
     audio.onloadedmetadata = () => {
-        timeDisplay.textContent = formatTime(audio.duration);
+        timeDisplay.textContent = "0:00 / " + formatTime(audio.duration);
+    };
+
+    audio.onerror = () => {
+        audioFailed = true;
+        container.classList.add("mini-player-error");
+        timeDisplay.textContent = "expired";
     };
 
     container.append(audio, playBtn, progressTrack, timeDisplay);
