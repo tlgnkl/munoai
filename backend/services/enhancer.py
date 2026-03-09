@@ -17,6 +17,7 @@ def _get_client() -> AsyncOpenAI:
         api_key=settings.openrouter_api_key,
     )
 
+
 SYSTEM_PROMPT = """\
 You are a music prompt engineer. Your job is to convert casual user descriptions \
 into optimized prompts for Meta's MusicGen AI model.
@@ -115,8 +116,7 @@ async def enhance_vocals_prompt(
         except (IndexError, ValueError):
             logger.warning("Failed to parse LYRICS: from vocals response, using user lyrics")
 
-        logger.info("Vocals enhanced: style=%s, lyrics=%d chars",
-                     style_prompt[:60], len(final_lyrics))
+        logger.info("Vocals enhanced: style=%s, lyrics=%d chars", style_prompt[:60], len(final_lyrics))
         return style_prompt, final_lyrics
     except Exception as e:
         logger.warning("Vocals enhancement failed: %s", e)

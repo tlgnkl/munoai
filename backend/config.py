@@ -13,10 +13,13 @@ class Settings(BaseSettings):
     openrouter_model: str = "anthropic/claude-sonnet-4"
     clerk_secret_key: str = ""
     clerk_publishable_key: str = ""
-    cors_origins: str = "*"
+    cors_origins: str = ""
 
-    # Clerk JWKS endpoint (auto-derived from secret key domain)
+    # Clerk JWKS endpoint (auto-derived from publishable key domain)
     clerk_jwks_url: str = ""
+
+    # Clerk issuer for JWT validation (auto-derived from publishable key)
+    clerk_expected_issuer: str = ""
 
     # Rate limiting
     rate_limit_per_user: int = Field(default=10, ge=1)  # max generations per hour per user

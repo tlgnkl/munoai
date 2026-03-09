@@ -8,3 +8,6 @@ dist/
 build/
 .replit.nix
 data/
+.coverage
+.pytest_cache/
+.ruff_cache/

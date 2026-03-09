@@ -4,12 +4,15 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.config import get_settings
 from backend.db import init_db
+from backend.logging_config import setup_logging
 from backend.middleware.auth import get_current_user
 from backend.models import (
     GenerateRequest,
@@ -24,7 +27,7 @@ from backend.services.enhancer import enhance_prompt, enhance_vocals_prompt
 from backend.services.evaluator import evaluate_variations
 from backend.services.replicate_service import generate_variations, generate_vocal_variations
 
-logging.basicConfig(level=logging.INFO)
+setup_logging()
 logger = logging.getLogger(__name__)
 
 # Keep references to background tasks so they aren't garbage-collected
@@ -33,14 +36,17 @@ _background_tasks: set[asyncio.Task] = set()
 
 # ── Lifespan ─────────────────────────────────────────────────────────
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    from backend.db import close_db
+
+    await init_db()
 
     async def cleanup_loop():
         while True:
             await asyncio.sleep(600)  # every 10 minutes
-            removed = job_manager.cleanup_old_jobs()
+            removed = await job_manager.cleanup_old_jobs()
             if removed:
                 logger.info("Cleaned up %d old jobs", removed)
 
@@ -50,21 +56,59 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await close_db()
+
 
 app = FastAPI(title="MunoAI — AI Music Generation", version="1.0.0", lifespan=lifespan)
 
-_settings = get_settings()
-_cors_origins = [o.strip() for o in _settings.cors_origins.split(",")] if _settings.cors_origins else ["*"]
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# ── Security Headers Middleware ───────────────────────────────────────
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' https://cdn.jsdelivr.net; "
+            "connect-src 'self' https://*.clerk.accounts.dev; "
+            "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
+            "font-src https://fonts.gstatic.com; "
+            "img-src 'self' data: https://img.clerk.com"
+        )
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+# ── Exception handler — don't leak internal errors ────────────────────
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+# ── CORS (only if origins configured, otherwise same-origin only) ─────
+
+_settings = get_settings()
+if _settings.cors_origins:
+    _cors_origins = [o.strip() for o in _settings.cors_origins.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 # ── Pipeline ─────────────────────────────────────────────────────────
+
 
 async def run_pipeline(job_id: str) -> None:
     """Generation pipeline: optionally enhance → generate → optionally evaluate."""
@@ -82,7 +126,7 @@ async def run_pipeline(job_id: str) -> None:
         if music_mode == "vocals":
             # ── Vocals pipeline (MiniMax Music 2.5) ──
             if do_enhance:
-                job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+                await job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
                 if job_manager.is_cancelled(job_id):
                     return
 
@@ -94,7 +138,7 @@ async def run_pipeline(job_id: str) -> None:
                     duration=job["duration"],
                 )
                 enhanced = f"{style_prompt}\n---\n{final_lyrics[:80]}..."
-                job_manager.update_job(job_id, enhanced_prompt=enhanced)
+                await job_manager.update_job(job_id, enhanced_prompt=enhanced)
             else:
                 style_prompt = job["prompt"]
                 final_lyrics = (job.get("lyrics") or "").strip()
@@ -105,7 +149,7 @@ async def run_pipeline(job_id: str) -> None:
             if job_manager.is_cancelled(job_id):
                 return
 
-            job_manager.update_job(job_id, status=JobStatus.GENERATING)
+            await job_manager.update_job(job_id, status=JobStatus.GENERATING)
             variations = await generate_vocal_variations(
                 prompt=style_prompt,
                 lyrics=final_lyrics,
@@ -113,7 +157,7 @@ async def run_pipeline(job_id: str) -> None:
         else:
             # ── Instrumental pipeline (MusicGen) ──
             if do_enhance:
-                job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
+                await job_manager.update_job(job_id, status=JobStatus.ENHANCING_PROMPT)
                 if job_manager.is_cancelled(job_id):
                     return
 
@@ -123,14 +167,14 @@ async def run_pipeline(job_id: str) -> None:
                     mood=job["mood"],
                     duration=job["duration"],
                 )
-                job_manager.update_job(job_id, enhanced_prompt=enhanced)
+                await job_manager.update_job(job_id, enhanced_prompt=enhanced)
             else:
                 enhanced = job["prompt"]
 
             if job_manager.is_cancelled(job_id):
                 return
 
-            job_manager.update_job(job_id, status=JobStatus.GENERATING)
+            await job_manager.update_job(job_id, status=JobStatus.GENERATING)
             variations = await generate_variations(
                 prompt=enhanced,
                 duration=job["duration"],
@@ -144,12 +188,13 @@ async def run_pipeline(job_id: str) -> None:
         if not variations:
             raise RuntimeError("All music generation attempts failed")
 
-        # Step 3: Evaluate
-        job_manager.update_job(job_id, status=JobStatus.EVALUATING)
+        # Step 3: Evaluate (LLM + audio analysis)
+        await job_manager.update_job(job_id, status=JobStatus.EVALUATING)
         scored = await evaluate_variations(
             original_prompt=job["prompt"],
             enhanced_prompt=enhanced,
             variations=variations,
+            requested_duration=float(job["duration"]) if music_mode != "vocals" else None,
         )
 
         if job_manager.is_cancelled(job_id):
@@ -167,7 +212,7 @@ async def run_pipeline(job_id: str) -> None:
             failed_count=max(0, effective_requested - len(variations)),
         )
 
-        job_manager.update_job(
+        await job_manager.update_job(
             job_id,
             status=JobStatus.COMPLETE,
             result=result,
@@ -183,10 +228,14 @@ async def run_pipeline(job_id: str) -> None:
         if raw and raw["status"] in (JobStatus.COMPLETE, JobStatus.FAILED):
             return
         logger.error("Job %s failed: %s", job_id, e)
-        job_manager.update_job(
+        # Sanitize error message — don't expose internal details to user
+        user_error = "Generation failed. Please try again."
+        if isinstance(e, RuntimeError):
+            user_error = str(e)  # RuntimeError messages are intentional user-facing messages
+        await job_manager.update_job(
             job_id,
             status=JobStatus.FAILED,
-            error=str(e),
+            error=user_error,
             completed_at=datetime.now(timezone.utc),
         )
 
@@ -199,6 +248,7 @@ def _launch_pipeline(job_id: str) -> None:
 
 
 # ── API Routes ───────────────────────────────────────────────────────
+
 
 @app.get("/api/health", response_model=HealthResponse)
 async def health():
@@ -220,7 +270,7 @@ async def generate(
 ):
     settings = get_settings()
     # Rate limiting
-    recent_count = job_manager.count_recent_jobs(user_id)
+    recent_count = await job_manager.count_recent_jobs(user_id)
     if recent_count >= settings.rate_limit_per_user:
         raise HTTPException(
             status_code=429,
@@ -260,7 +310,7 @@ async def cancel_job(
 ):
     if not job_manager.job_belongs_to_user(job_id, user_id):
         raise HTTPException(status_code=404, detail="Job not found")
-    cancelled = job_manager.cancel_job(job_id)
+    cancelled = await job_manager.cancel_job(job_id)
     if not cancelled:
         raise HTTPException(status_code=400, detail="Job cannot be cancelled (already completed or not found)")
     return {"status": "cancelled"}
@@ -268,17 +318,44 @@ async def cancel_job(
 
 @app.get("/api/history", response_model=list[HistoryItem])
 async def get_history(
+    limit: int = 50,
+    offset: int = 0,
     user_id: str = Depends(get_current_user),
 ):
-    return job_manager.get_user_jobs(user_id)
+    limit = max(1, min(100, limit))
+    offset = max(0, offset)
+    return await job_manager.get_user_jobs(user_id, limit=limit, offset=offset)
 
 
 # ── Clerk publishable key endpoint (for frontend) ───────────────────
+
 
 @app.get("/api/config")
 async def get_config():
     settings = get_settings()
     return {"clerk_publishable_key": settings.clerk_publishable_key}
+
+
+@app.get("/api/pricing")
+async def get_pricing():
+    """Return pricing constants for cost estimation in the frontend."""
+    return {
+        "vocals": {
+            "replicate_cost": 0.02,
+            "model_name": "MiniMax Music 2.5",
+        },
+        "instrumental": {
+            "gpu_base_seconds": 15,
+            "gpu_per_duration_second": 2.5,
+            "cost_per_gpu_second": 0.0014,
+            "model_name_prefix": "MusicGen stereo-",
+        },
+        "llm": {
+            "enhance_cost": 0.003,
+            "evaluate_single_cost": 0.003,
+            "evaluate_multi_cost": 0.004,
+        },
+    }
 
 
 # ── Static Files (MUST be last) ─────────────────────────────────────

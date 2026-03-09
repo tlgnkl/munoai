@@ -10,7 +10,7 @@ AI-сервис для генерации музыки по текстовому
 - **Music Gen:** Replicate API (Meta MusicGen stereo-large + MiniMax Music 2.5 for vocals)
 - **Auth:** Clerk (JWT, JWKS validation via PyJWT)
 - **Frontend:** Vanilla HTML/JS/CSS (served by FastAPI StaticFiles)
-- **DB:** SQLite (WAL mode) via `backend/db.py` — job history persistence
+- **DB:** SQLite (WAL mode) via aiosqlite — async job history persistence
 - **Config:** pydantic-settings + .env
 
 ## Project Structure
@@ -31,9 +31,32 @@ munoai/
 │       └── auth.py           # Clerk JWT validation
 ├── frontend/
 │   ├── index.html            # SPA entry point
-│   ├── app.js                # Clerk auth, API calls, UI logic
+│   ├── js/
+│   │   ├── main.js           # DOMContentLoaded, init, event wiring
+│   │   ├── auth.js           # Clerk init, sign in/out
+│   │   ├── api.js            # apiFetch, token handling
+│   │   ├── views.js          # showView, view transitions
+│   │   ├── generation.js     # submitGeneration, pollJob, pipeline, elapsed timer
+│   │   ├── results.js        # showResult, score gauge, variation cards
+│   │   ├── history.js        # loadHistory, switchTab, track cards
+│   │   ├── player.js         # createMiniPlayer, pauseAllAudio
+│   │   ├── ui.js             # pills, segments, modal, toast, char counter
+│   │   ├── celebration.js    # particle animation
+│   │   ├── constants.js      # SVG templates, step order, poll config
+│   │   └── state.js          # shared mutable state object
 │   └── style.css             # Dark theme styles
+├── tests/
+│   ├── conftest.py           # Shared fixtures (mock settings, DB, etc.)
+│   ├── unit/                 # Unit tests (models, evaluator, enhancer, etc.)
+│   └── integration/          # API + pipeline integration tests
 ├── requirements.txt
+├── requirements-dev.txt       # Dev dependencies (pytest, ruff, coverage)
+├── pyproject.toml             # pytest + ruff config
+├── Dockerfile
+├── docker-compose.yml
+├── .dockerignore
+├── .pre-commit-config.yaml
+├── .github/workflows/ci.yml  # CI: lint + test
 ├── .env.example
 ├── .replit / replit.nix       # Replit deployment config
 └── PROJECT_PLAN.md            # Detailed project plan & architecture decisions
@@ -48,8 +71,22 @@ uvicorn backend.main:app --reload
 # Production (Replit)
 uvicorn backend.main:app --host 0.0.0.0 --port 8080
 
+# Production (Docker)
+docker compose up --build
+
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt        # production
+pip install -r requirements-dev.txt    # dev (includes pytest, ruff)
+
+# Run tests (unit + integration)
+pytest tests/unit tests/integration --cov=backend --cov-fail-under=80 -q
+
+# Run E2E tests (requires playwright: python -m playwright install chromium)
+pytest tests/e2e -q
+
+# Lint & format
+ruff check backend/
+ruff format backend/
 
 # Verify imports
 python -c "from backend.main import app; print(app.title)"
@@ -63,17 +100,19 @@ python -c "from backend.main import app; print(app.title)"
 | POST | `/api/generate` | Yes | Submit music generation request (rate-limited) |
 | GET | `/api/jobs/{job_id}` | Yes | Poll job status/result |
 | POST | `/api/jobs/{job_id}/cancel` | Yes | Cancel in-progress generation |
-| GET | `/api/history` | Yes | User's generation history with metadata |
+| GET | `/api/history` | Yes | User's generation history (paginated: `?limit=50&offset=0`) |
 | GET | `/api/config` | No | Clerk publishable key for frontend |
+| GET | `/api/pricing` | No | Cost estimation constants for frontend |
 | GET | `/docs` | No | Swagger UI |
 
 ## Code Style
 
-- Python: 4 spaces, double quotes for strings
-- Imports: stdlib -> third-party -> local (grouped)
+- Python: 4 spaces, double quotes for strings, ruff for lint + format
+- Imports: stdlib -> third-party -> local (grouped, enforced by ruff isort)
 - Type hints: используем везде, `Optional[X]` для nullable
-- Async: все I/O операции async (Replicate, OpenRouter, JWKS fetch)
-- Frontend JS: vanilla, no build step, camelCase, single quotes
+- Async: все I/O операции async (Replicate, OpenRouter, JWKS fetch, SQLite via aiosqlite)
+- Frontend JS: vanilla ES modules (no build step), camelCase, single quotes
+- Tests: pytest + pytest-asyncio, 80%+ coverage required
 
 ## Architecture Decisions
 
@@ -93,6 +132,23 @@ python -c "from backend.main import app; print(app.title)"
 - **Sequential variation generation** — Replicate limits concurrent predictions; variations generated one-by-one with retry on failure
 - **Generation failure tracking** — `GenerationResult.requested_variations` + `failed_count` propagated to frontend; warning banner when some variations fail
 - **lastGenerationParams persisted to localStorage** — "Generate Again" works after page refresh
+- **Security headers** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy via middleware
+- **CORS lockdown** — disabled by default (same-origin); set `CORS_ORIGINS` to enable cross-origin
+- **JWT issuer verification** — auto-derived from Clerk publishable key or set via `CLERK_EXPECTED_ISSUER`
+- **Error sanitization** — internal errors logged but not exposed to clients; global exception handler
+- **Async SQLite** — aiosqlite with singleton connection + asyncio.Lock for writes
+- **Evaluator honesty** — scores reflect parameter-to-prompt alignment, not audio quality (labeled "Prompt match")
+- **ES modules frontend** — 12 modules in `frontend/js/`, no build step, native `import/export`
+- **CI/CD** — GitHub Actions: ruff lint + format check + pytest with 80% coverage gate
+- **Audio analysis in evaluator** — downloads generated MP3 via httpx, checks actual duration vs requested (mutagen), detects silence via bytes-per-second ratio; adjusts LLM scores with penalties. Runs concurrently with LLM evaluation via asyncio.gather
+- **Structured logging** — structlog with JSON (LOG_FORMAT=json) or colored console output; configured in `backend/logging_config.py`
+- **Rate limit from SQLite** — `count_recent_jobs()` is async, combines in-memory active jobs + persisted SQLite history with overlap deduction; survives server restarts
+- **Lyrics persistence** — `lyrics` column in SQLite history; saved/returned in HistoryItem; "Generate Again" from vocals history restores lyrics
+- **Pricing endpoint** — `/api/pricing` serves cost constants; frontend fetches once and caches; replaces hardcoded prices in JS
+- **Dynamic suggestion chips** — change based on selected genre/mood, defined in SUGGESTION_MAP in ui.js
+- **Elapsed timer resume** — `resumeActiveJob()` fetches job `created_at` from server and calculates real elapsed time
+- **Unified client pattern** — all services (enhancer, evaluator, replicate_service) use `@lru_cache` for client initialization
+- **E2E tests** — Playwright-based: starts real FastAPI server with mocked externals, tests full generation flow + frontend serving
 
 ## Environment Variables
 
@@ -101,6 +157,9 @@ python -c "from backend.main import app; print(app.title)"
 - `OPENROUTER_API_KEY` — openrouter.ai/keys
 - `OPENROUTER_MODEL` — дефолт `anthropic/claude-sonnet-4`
 - `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY` — clerk.com dashboard
+- `CLERK_EXPECTED_ISSUER` — (optional) override JWT issuer check, auto-derived from publishable key
+- `CORS_ORIGINS` — (optional) comma-separated allowed origins; empty = same-origin only
+- `LOG_FORMAT` — (optional) set to `json` for structured JSON logs; default = colored console
 
 ## Gotchas
 
@@ -116,7 +175,9 @@ python -c "from backend.main import app; print(app.title)"
 ## Notes
 
 ### Changelog
-* **2026-03** — (uncommitted) Sequential variations + Generate Again fix: replicate_service generates variations sequentially (Replicate concurrent prediction limit), retry on failure. GenerationResult tracks requested_variations/failed_count, frontend shows warning banner. Fixed isGenerating not reset on complete (broke Generate Again). lastGenerationParams saved to localStorage. Char counter updates on programmatic prompt set.
+* **2026-03** — (uncommitted) 10/10 push: Audio analysis in evaluator (duration validation + silence detection via mutagen), Playwright E2E tests (7 tests with real server), rate limiting from SQLite (persists across restarts), unified @lru_cache client pattern, lyrics saved in HistoryItem (Generate Again restores vocals lyrics), structured logging (structlog with JSON/console modes), /api/pricing endpoint (replaces hardcoded frontend prices), dynamic suggestion chips (change by genre/mood), elapsed timer resume with real server time. 158 tests at 85% coverage.
+* **2026-03** — (uncommitted) Full project overhaul: Security (JWT issuer verification, CORS lockdown, CSP headers, error sanitization), async SQLite (aiosqlite with singleton connection), honest evaluator labels ("Prompt match"), 123 tests at 83% coverage (unit + integration), frontend modularized into 12 ES modules, CI/CD (GitHub Actions, Dockerfile, docker-compose, pre-commit), history pagination, ruff lint/format, dead CSS cleanup.
+* **2026-03** — Sequential variations + Generate Again fix (c69de02): replicate_service generates variations sequentially (Replicate concurrent prediction limit), retry on failure. GenerationResult tracks requested_variations/failed_count, frontend shows warning banner. Fixed isGenerating not reset on complete (broke Generate Again). lastGenerationParams saved to localStorage. Char counter updates on programmatic prompt set.
 * **2026-03** — Fix Replicate 404 + enrich all views (6b3e645): pin MUSICGEN_REF/MINIMAX_REF with version hashes (SDK 1.0+ requires explicit version for async_run). Input view: config summary tags. Generation view: context panel with prompt + settings. Results view: metadata bar (model, time, variations) + prompt comparison (original vs enhanced side by side). Mini player: 20px seek area, error state for expired URLs, currentTime/duration display.
 * **2026-03** — UX overhaul: variation cards + rich history + vocals hint (777bb9b). Results: replaced alt tabs with variation cards (best badge + score + reasoning + player per card). History: rich expandable cards with enhanced prompt, LLM reasoning, alternatives with mini players, download + "Generate Again" buttons. Backend: HistoryItem extended with enhanced_prompt, reasoning, alternatives[], error; db.py/job_manager.py parse full result_json. Vocals: duration hint in UI. Removed main player (all tracks use mini players). Added pauseAllAudio() on tab switch.
 * **2026-03** — Second audit (aa38bf6): replicate_service.py (removed SHA hardcode for MusicGen, safe FileOutput URL extraction), job_manager.py (stuck timeout 600→900s for MiniMax), main.py (vocals pipeline respects enhance_prompt flag, lyrics guard), models.py (model_validator: vocals needs lyrics or enhancement enabled), config.py (rate_limit_per_user ge=1), app.js (apiFetch 30s AbortController timeout, HTTP status-based 404 detection, empty prompt toast, canvas resize handler, Clerk CDN pinned to @5, ARIA roles on alt tabs, modal focus trap with restore)

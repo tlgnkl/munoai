@@ -1,13 +1,12 @@
 import asyncio
 import logging
+from functools import lru_cache
 
 import replicate as replicate_sdk
 
 from backend.config import get_settings
 
 logger = logging.getLogger(__name__)
-
-_client: replicate_sdk.Client | None = None
 
 MODEL_VERSION_MAP = {
     "large": "stereo-large",
@@ -19,12 +18,10 @@ MUSICGEN_REF = "meta/musicgen:671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc
 MINIMAX_REF = "minimax/music-2.5:671479498076193e8197f6c906cc2ea24daf83412e177144d4c678f47066290f"
 
 
+@lru_cache
 def _get_client() -> replicate_sdk.Client:
-    global _client
-    if _client is None:
-        settings = get_settings()
-        _client = replicate_sdk.Client(api_token=settings.replicate_api_token)
-    return _client
+    settings = get_settings()
+    return replicate_sdk.Client(api_token=settings.replicate_api_token)
 
 
 async def generate_music(
@@ -33,8 +30,8 @@ async def generate_music(
     temperature: float = 1.0,
     top_k: int = 250,
     model_quality: str = "large",
-) -> str:
-    """Generate a single music track via MusicGen on Replicate. Returns audio URL."""
+) -> str | None:
+    """Generate a single music track via MusicGen on Replicate. Returns audio URL or None on failure."""
     client = _get_client()
     model_version = MODEL_VERSION_MAP.get(model_quality, "stereo-large")
     try:
@@ -55,10 +52,10 @@ async def generate_music(
         )
     except asyncio.TimeoutError:
         logger.error("Replicate generation timed out after 120s for prompt: %s", prompt[:50])
-        return ""
+        return None
     except Exception as e:
         logger.error("Replicate generation error: %s %s", type(e).__name__, e)
-        return ""
+        return None
     url = (output.url if hasattr(output, "url") else None) or str(output)
     logger.info("Generated audio (%s): %s", model_version, url)
     return url
@@ -67,7 +64,7 @@ async def generate_music(
 async def generate_music_minimax(
     prompt: str,
     lyrics: str,
-) -> str:
+) -> str | None:
     """Generate a song with vocals via MiniMax Music 2.5 on Replicate."""
     client = _get_client()
     try:
@@ -89,7 +86,7 @@ async def generate_music_minimax(
         return url
     except asyncio.TimeoutError:
         logger.error("MiniMax generation timed out after 600s")
-        return ""
+        return None
 
 
 async def generate_vocal_variations(

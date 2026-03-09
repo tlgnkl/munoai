@@ -1,9 +1,9 @@
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from backend.db import get_user_history, save_job
+from backend.db import count_user_recent_jobs, get_user_history, save_job
 from backend.models import (
     GenerationResult,
     HistoryAlternative,
@@ -83,7 +83,7 @@ def is_cancelled(job_id: str) -> bool:
     return job is not None and job.get("cancelled", False)
 
 
-def cancel_job(job_id: str) -> bool:
+async def cancel_job(job_id: str) -> bool:
     """Mark a job as cancelled. Returns True if the job was found and cancellable."""
     job = _jobs.get(job_id)
     if not job:
@@ -94,20 +94,20 @@ def cancel_job(job_id: str) -> bool:
     job["status"] = JobStatus.FAILED
     job["error"] = "Cancelled by user"
     job["completed_at"] = datetime.now(timezone.utc)
-    save_job(job)
+    await save_job(job)
     return True
 
 
-def update_job(job_id: str, **kwargs) -> None:
+async def update_job(job_id: str, **kwargs) -> None:
     if job_id in _jobs:
         _jobs[job_id].update(kwargs)
         # Persist to SQLite when job reaches terminal state
         status = _jobs[job_id].get("status")
         if status in (JobStatus.COMPLETE, JobStatus.FAILED):
-            save_job(_jobs[job_id])
+            await save_job(_jobs[job_id])
 
 
-def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
+async def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
     now = datetime.now(timezone.utc)
     expired = []
     for jid, job in _jobs.items():
@@ -120,26 +120,49 @@ def cleanup_old_jobs(max_age_seconds: int = 3600) -> int:
             job["status"] = JobStatus.FAILED
             job["error"] = "Timed out (stuck)"
             job["completed_at"] = now
-            save_job(job)
+            await save_job(job)
             expired.append(jid)
     for jid in expired:
         del _jobs[jid]
     return len(expired)
 
 
-def count_recent_jobs(user_id: str, window_seconds: int = 3600) -> int:
-    """Count active/recent jobs for a user within the time window."""
+async def count_recent_jobs(user_id: str, window_seconds: int = 3600) -> int:
+    """Count active/recent jobs for a user within the time window (in-memory + SQLite)."""
     now = datetime.now(timezone.utc)
-    count = 0
+    since = now - timedelta(seconds=window_seconds)
+
+    # Count in-memory active jobs
+    memory_ids: set[str] = set()
+    memory_count = 0
     for job in _jobs.values():
         if job["user_id"] == user_id:
             age = (now - job["created_at"]).total_seconds()
             if age < window_seconds:
-                count += 1
-    return count
+                memory_count += 1
+                memory_ids.add(job["job_id"])
+
+    # Count persisted jobs from SQLite (may overlap with memory)
+    db_count = await count_user_recent_jobs(user_id, since.isoformat())
+
+    # Jobs in memory that are also persisted (terminal state) would be double-counted
+    # Persisted jobs not in memory are only in DB count
+    # Active jobs not yet persisted are only in memory count
+    # To avoid double-counting: total = memory_count + db_count - overlap
+    # Overlap = in-memory jobs that are in terminal state (already persisted)
+    overlap = sum(
+        1
+        for job in _jobs.values()
+        if job["user_id"] == user_id
+        and job["job_id"] in memory_ids
+        and job["status"] in (JobStatus.COMPLETE, JobStatus.FAILED)
+        and (now - job["created_at"]).total_seconds() < window_seconds
+    )
+
+    return memory_count + db_count - overlap
 
 
-def get_user_jobs(user_id: str) -> list[HistoryItem]:
+async def get_user_jobs(user_id: str, limit: int = 50, offset: int = 0) -> list[HistoryItem]:
     """Merge active in-memory jobs with persisted SQLite history."""
     # Active jobs from memory (not yet completed or recently completed)
     memory_items: dict[str, HistoryItem] = {}
@@ -173,10 +196,11 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 reasoning=reasoning,
                 alternatives=alternatives,
                 error=job.get("error"),
+                lyrics=job.get("lyrics"),
             )
 
     # Persisted history from SQLite
-    db_rows = get_user_history(user_id)
+    db_rows = await get_user_history(user_id, limit=limit, offset=offset)
     for row in db_rows:
         if row["job_id"] not in memory_items:
             memory_items[row["job_id"]] = HistoryItem(
@@ -192,11 +216,9 @@ def get_user_jobs(user_id: str) -> list[HistoryItem]:
                 mood=row.get("mood"),
                 enhanced_prompt=row.get("enhanced_prompt"),
                 reasoning=row.get("reasoning"),
-                alternatives=[
-                    HistoryAlternative(**alt)
-                    for alt in (row.get("alternatives") or [])
-                ],
+                alternatives=[HistoryAlternative(**alt) for alt in (row.get("alternatives") or [])],
                 error=row.get("error"),
+                lyrics=row.get("lyrics"),
             )
 
     items = list(memory_items.values())

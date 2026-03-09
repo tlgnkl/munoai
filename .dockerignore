@@ -1,0 +1,14 @@
+data/
+.env
+__pycache__
+*.pyc
+.git
+.github
+.coverage
+.ruff_cache
+.pytest_cache
+tests/
+requirements-dev.txt
+*.md
+.replit
+replit.nix

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 import time
 
@@ -14,6 +15,28 @@ _jwks_cache: dict | None = None
 _jwks_fetched_at: float = 0.0
 _jwks_lock = asyncio.Lock()
 _JWKS_TTL_SECONDS = 3600  # Re-fetch JWKS every hour (handles key rotation)
+
+
+def _derive_clerk_domain(pk: str) -> str:
+    """Derive the Clerk domain from a publishable key (pk_test_xxx or pk_live_xxx)."""
+    if not (pk.startswith("pk_test_") or pk.startswith("pk_live_")):
+        raise ValueError("Invalid Clerk publishable key format")
+    encoded = pk.split("_", 2)[2]
+    padding = 4 - len(encoded) % 4
+    if padding != 4:
+        encoded += "=" * padding
+    return base64.b64decode(encoded).decode("utf-8").rstrip("$")
+
+
+def _get_issuer(settings: Settings) -> str:
+    """Get the expected JWT issuer for Clerk tokens."""
+    if settings.clerk_expected_issuer:
+        return settings.clerk_expected_issuer
+    try:
+        domain = _derive_clerk_domain(settings.clerk_publishable_key)
+        return f"https://{domain}"
+    except Exception:
+        return ""
 
 
 async def _get_jwks(settings: Settings, *, force: bool = False) -> dict:
@@ -33,20 +56,11 @@ async def _get_jwks(settings: Settings, *, force: bool = False) -> dict:
         # Derive the JWKS URL from the Clerk publishable key or use configured URL
         jwks_url = settings.clerk_jwks_url
         if not jwks_url:
-            pk = settings.clerk_publishable_key
-            if pk.startswith("pk_test_") or pk.startswith("pk_live_"):
-                import base64
-                encoded = pk.split("_", 2)[2]
-                padding = 4 - len(encoded) % 4
-                if padding != 4:
-                    encoded += "=" * padding
-                try:
-                    domain = base64.b64decode(encoded).decode("utf-8").rstrip("$")
-                    jwks_url = f"https://{domain}/.well-known/jwks.json"
-                except Exception:
-                    raise HTTPException(status_code=500, detail="Failed to derive Clerk JWKS URL")
-            else:
-                raise HTTPException(status_code=500, detail="Invalid Clerk publishable key format")
+            try:
+                domain = _derive_clerk_domain(settings.clerk_publishable_key)
+                jwks_url = f"https://{domain}/.well-known/jwks.json"
+            except Exception:
+                raise HTTPException(status_code=500, detail="Authentication configuration error")
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(jwks_url)
@@ -91,12 +105,17 @@ async def get_current_user(
         if not signing_key:
             raise HTTPException(status_code=401, detail="Unable to find matching signing key")
 
-        payload = jwt.decode(
-            token,
-            signing_key,
-            algorithms=["RS256"],
-            options={"verify_aud": False},
-        )
+        decode_options = {"verify_aud": False}
+        decode_kwargs: dict = {
+            "algorithms": ["RS256"],
+            "options": decode_options,
+        }
+
+        issuer = _get_issuer(settings)
+        if issuer:
+            decode_kwargs["issuer"] = issuer
+
+        payload = jwt.decode(token, signing_key, **decode_kwargs)
 
         user_id = payload.get("sub")
         if not user_id:
@@ -106,8 +125,10 @@ async def get_current_user(
 
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")
-    except jwt.InvalidTokenError as e:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {e}")
+    except jwt.InvalidIssuerError:
+        raise HTTPException(status_code=401, detail="Invalid token issuer")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
     except HTTPException:
         raise
     except Exception as e:

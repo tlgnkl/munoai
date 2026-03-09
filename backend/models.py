@@ -4,14 +4,27 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-
 GENRES = Literal[
-    "jazz", "lo-fi", "classical", "electronic", "ambient",
-    "rock", "hip-hop", "pop", "folk", "cinematic",
+    "jazz",
+    "lo-fi",
+    "classical",
+    "electronic",
+    "ambient",
+    "rock",
+    "hip-hop",
+    "pop",
+    "folk",
+    "cinematic",
 ]
 MOODS = Literal[
-    "happy", "sad", "relaxing", "energetic",
-    "dark", "uplifting", "mysterious", "romantic",
+    "happy",
+    "sad",
+    "relaxing",
+    "energetic",
+    "dark",
+    "uplifting",
+    "mysterious",
+    "romantic",
 ]
 MUSIC_MODES = Literal["instrumental", "vocals"]
 
@@ -98,6 +111,7 @@ class HistoryItem(BaseModel):
     reasoning: Optional[str] = None
     alternatives: list[HistoryAlternative] = []
     error: Optional[str] = None
+    lyrics: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
